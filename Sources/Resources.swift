@@ -32,7 +32,7 @@ actor ResourceSampler {
             for case let url as URL in entries {
                 if Task.isCancelled { return nil }
                 guard let meta = try? url.resourceValues(forKeys:keys) else { complete = false; continue }
-                if meta.isSymbolicLink == true { entries.skipDescendants(); continue }
+                if meta.isSymbolicLink == true { continue }
                 if meta.isRegularFile == true { bytes += Int64(meta.fileAllocatedSize ?? meta.fileSize ?? 0) }
             }
             guard complete else { return nil }

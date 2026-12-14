@@ -144,7 +144,6 @@ private func fakeWebsite(_ stream: Stream, _ index:Int, _ auth:Credentials?, _ s
         await counts.popup()
     } else if path=="/first" || path=="/again" {
         await counts.callback()
-        if index == 0 { print("CHECK fixture.resumed=\(path == "/again")") }
         let expected = "cookie: mark=m\(index)"
         if lines.contains(where:{ $0.lowercased()==expected }) {await counts.accept(index + (path=="/again" ? 100 : 0))}
         else {await counts.reject()}
@@ -236,7 +235,10 @@ struct ChromeTests {
                     for (label,subpath) in [("cookie","Default/Cookies"),("prefs","Default/Preferences"),("state","Local State"),
                                             ("local","Default/Local Storage/leveldb/CURRENT"),("index","Default/IndexedDB")] {
                         let from = origin.appendingPathComponent(subpath), to = copy.appendingPathComponent(subpath)
-                        print("CHECK migration \(label) source=\(FileManager.default.fileExists(atPath:from.path)) equal=\(FileManager.default.contentsEqual(atPath:from.path,andPath:to.path))")
+                        guard FileManager.default.fileExists(atPath:from.path),
+                              FileManager.default.contentsEqual(atPath:from.path,andPath:to.path) else {
+                            throw Notice("migration.file." + label)
+                        }
                     }
                 }
                 let target = round==1 ? count: count+current.count
@@ -288,7 +290,7 @@ struct ChromeTests {
                 let inspection = first?.report
                 let samples = await app.resources(refresh:true)
                 guard let sample = samples.first(where: { $0.id == current[0] }), sample.processes > 1,
-                      sample.cpu != nil, (sample.memory ?? 0) > 0 else { throw Notice("resource.sample") }
+                      sample.cpu != nil, (sample.memory ?? 0) > 0, (sample.disk ?? 0) > 0 else { throw Notice("resource.sample") }
                 print("PASS chrome resource.tree cpu memory")
                 let info = inspection?.rows.filter { $0.state == "info" }.count
                 guard inspection?.needsReview == false, info == (round == 2 ? 0 : 1) else {

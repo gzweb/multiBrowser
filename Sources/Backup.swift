@@ -252,8 +252,9 @@ extension Catalog {
                     index += 1
                 }
                 if !fingerprints.insert(fp.id).inserted {
-                    row.fingerprint = BrowserFingerprint(id:UUID(),width:fp.width,height:fp.height,scheme:fp.scheme)
-                    fingerprints.insert(row.fingerprint!.id)
+                    let fresh = UUID()
+                    row.fingerprint = BrowserFingerprint(id:fresh,width:fp.width,height:fp.height,scheme:fp.scheme)
+                    fingerprints.insert(fresh)
                 }
                 guard let id = UUID(uuidString:entry.folder.lastPathComponent) else { throw Notice("无效的恢复目录。") }
                 row.id = id
