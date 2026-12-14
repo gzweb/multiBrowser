@@ -1,16 +1,26 @@
 # MultiBrowser
 
-在一台 Mac 上管理多套 Chrome 浏览环境。比如给中文站、日文站各建一个环境，再留一个旧版 Chrome 做兼容性对照。每个环境使用独立的进程和资料目录，重开时能接着使用自己的书签、扩展和网站数据。
+在一台 Mac 上管理多套 Chrome 环境。每个环境有独立的进程和资料目录，可以分别保存书签、扩展和网站数据。支持一次创建 100 个环境，最多同时运行 10 个。
 
-**[下载 v2.1.0 通用版](https://github.com/gzweb/multiBrowser/releases/download/v2.1.0/MultiBrowser-2.1.0-macOS-universal.zip)**　·　[36 秒基础功能演示](https://github.com/gzweb/multiBrowser/releases/download/v2.1.0/MultiBrowser.mp4)　·　[完整使用指南](docs/guide.md)　·　[版本说明](docs/releases/v2.1.0.md)
+**[下载 v2.1.0 通用版](https://github.com/gzweb/multiBrowser/releases/download/v2.1.0/MultiBrowser-2.1.0-macOS-universal.zip)**　·　[在本页看演示](#窗口管理演示)　·　[完整使用指南](docs/guide.md)　·　[版本说明](docs/releases/v2.1.0.md)
 
-[![MultiBrowser 环境列表，按项目分组，展示运行状态、内核版本与测试线路](docs/overview.png)](https://github.com/gzweb/multiBrowser/releases/download/v2.1.0/MultiBrowser.mp4)
+## 窗口管理演示
 
-*截图和视频使用 v2.0 的虚构演示数据。v2.1 的窗口操作见[窗口管理指南](docs/guide.md#窗口管理)。*
+https://github.com/user-attachments/assets/aa751d61-6d92-4146-8524-36d21ee26672
+
+*36 秒 · 1080p · 使用虚构数据演示四宫格、主副窗、悬浮栏切换和位置记忆。也可查看[窗口排列动图](docs/guide.md#排列和恢复)。*
 
 ## v2.1 窗口管理
 
-按 ⌘J 或点「窗口管理」，可用双窗、宫格、主副窗、级联等八种布局排列窗口。悬浮栏用固定编号和颜色标识环境，点一下就能切换。支持批量创建 100 个环境，最多同时运行 10 个。
+每个环境都有固定编号和颜色。查看列表中的运行状态，点「前往」就能切回对应窗口。
+
+![MultiBrowser 2.1 环境列表，显示彩色编号、四个运行环境和窗口管理入口](docs/overview.png)
+
+按 **⌘J** 打开「窗口管理」。选择「四宫格」，点「立即排列」，就能并排检查四个站点。需要集中查看一个页面时，可以改用「主副窗」。八种布局都支持切换显示器和调整间距。
+
+![窗口排列面板，展示八种布局、显示器选项、四个运行槽位和立即排列按钮](docs/window-layout.png)
+
+点悬浮栏中的环境名，或按 **⌥1 至 ⌥9** 切换运行槽位。按 **⌥0** 回到管理器，按 **⌥G** 重新应用上次的布局。[查看快捷键和位置记忆设置](docs/guide.md#悬浮栏和快捷键)
 
 ## 安装
 
