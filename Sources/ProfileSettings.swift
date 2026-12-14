@@ -40,7 +40,9 @@ struct ProfileOptions: Codable, Equatable {
     var preset: RegionPreset?
     var blocked: Set<SiteRestriction>?
     var strictProxy: Bool?
+    var engine: String?
     func validate() throws {
+        if let engine = engine { try EnginePolicy.validate(engine) }
         guard (width == nil) == (height == nil), (800...4096).contains(width ?? 1200),
               (600...2160).contains(height ?? 800) else { throw Notice("窗口宽度应为 800–4096，高度应为 600–2160。") }
     }
@@ -104,7 +106,7 @@ extension Environment {
     var displayRegion: ProxyRegion? { try? region.map { try regionMode.resolve($0) } }
     var options: ProfileOptions {
         ProfileOptions(width: fingerprint?.width, height: fingerprint?.height, scheme: fingerprint?.scheme,
-                       preset: regionMode, blocked: privacy, strictProxy: strictProxy == true)
+                       preset: regionMode, blocked: privacy, strictProxy: strictProxy == true, engine: engine)
     }
     mutating func apply(_ settings: ProfileOptions) throws {
         try settings.validate()
@@ -114,9 +116,13 @@ extension Environment {
         if let mode = settings.preset { preset = mode }
         if let denied = settings.blocked { blocked = denied }
         if let strict = settings.strictProxy { strictProxy = strict }
+        if let engine = settings.engine { self.engine = engine == "default" ? nil : engine }
     }
     mutating func recordChanges(from old: Environment) {
         var changes: [String] = []
+        if (old.engine ?? "default") != (engine ?? "default") {
+            changes.append("内核策略 \(EnginePolicy.title(old.engine ?? "default")) → \(EnginePolicy.title(engine ?? "default"))")
+        }
         if let a = old.fingerprint, let b = fingerprint {
             if a.width != b.width || a.height != b.height { changes.append("窗口 \(a.width)×\(a.height) → \(b.width)×\(b.height)") }
             if a.scheme != b.scheme { changes.append("配色改为" + (b.scheme == .dark ? "深色" : "浅色")) }

@@ -1,5 +1,6 @@
 import AppKit
 import WebKit
+import UniformTypeIdentifiers
 
 private struct Action: Decodable {
     var action: String
@@ -13,12 +14,14 @@ private struct Action: Decodable {
     var name: String?
     var group: String?
     var days: Int?
+    var engineKey: String?
 }
 
 @MainActor
 final class Interface: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
     let controller: Controller
     lazy var transfer = Transfer(controller)
+    private var officialReleases = [EngineRelease]()
     let source: URL
     weak var view: WKWebView?
     var ready: (() -> Void)?
@@ -67,6 +70,13 @@ final class Interface: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDe
                     replyHandler(String(decoding:try JSONEncoder().encode(value),as:UTF8.self),nil)
                 }
                 switch req.action {
+                case "engineProgress": try reply(controller.engines.progress); return
+                case "engineCancel": controller.engines.cancelDownload(); try reply(true); return
+                case "engineAudit": try reply(await controller.inspectEngines()); return
+                case "engineReleases":
+                    officialReleases = try await EngineInstaller.releases()
+                    try reply(officialReleases)
+                    return
                 case "profileRecord": try reply(controller.catalog.find(req.id).record); return
                 case "resources": try reply(await controller.resources(refresh:req.refresh == true)); return
                 case "backupStatus": try reply(transfer.status); return
@@ -95,6 +105,37 @@ final class Interface: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDe
             guard let id = req.id else {throw Notice("请选择环境。")}
             try controller.showDownloads(id)
         case "nodes": controller.refreshNodes()
+        case "engineRefresh": controller.engines.refresh()
+        case "engineImport":
+            guard let window = view?.window else { throw Notice("请在管理器窗口操作。") }
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.applicationBundle]
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = false
+            panel.prompt = "导入内核副本"
+            guard await panel.beginSheetModal(for:window) == .OK, let app = panel.url else { return }
+            _ = try await controller.engines.install(source:app)
+        case "engineDownload","engineTest","engineDefault","engineCopy","engineRemove":
+            guard let key = req.engineKey else { throw Notice("请选择内核。") }
+            let library = controller.engines
+            library.refresh()
+            if req.action == "engineDownload" {
+                guard let release = officialReleases.first(where:{ $0.key == key }) else {
+                    throw Notice("请先刷新官方版本目录。")
+                }
+                _ = try await library.download(release)
+            } else if req.action == "engineRemove" {
+                try controller.removeEngine(key)
+            } else {
+                guard let build = library.resolve(key) else { throw Notice("内核已变化，请刷新列表。") }
+                switch req.action {
+                case "engineCopy": _ = try await library.install(source:build.bundle)
+                case "engineTest": _ = try await library.validate(build,force:true)
+                default:
+                    _ = try await library.validate(build)
+                    try library.choose(key)
+                }
+            }
         case "save": try controller.save(req.drafts ?? [])
         case "configure":
             guard let options = req.options else { throw Notice("请选择要应用的设置。") }
@@ -103,7 +144,18 @@ final class Interface: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDe
             guard let options = req.options else { throw Notice("请填写模板设置。") }
             try controller.catalog.template(id:req.id,name:req.name,options:options)
         case "deleteTemplate": try controller.catalog.template(id:req.id,name:nil,options:nil)
-        case "start": try await controller.start(req.ids ?? [])
+        case "start":
+            let ids = req.ids ?? []
+            let upgrades = controller.upgradeCount(ids)
+            if upgrades > 0, let window = view?.window {
+                let alert = NSAlert()
+                alert.messageText = "\(upgrades) 个环境将升级主版本或更换内核系列"
+                alert.informativeText = "新版本可能更新浏览器资料，更换系列后部分网站可能需要重新登录。建议先做加密备份。升级后的资料不能直接用旧版打开。"
+                alert.addButton(withTitle:"取消")
+                alert.addButton(withTitle:"继续启动")
+                guard await alert.beginSheetModal(for:window) == .alertSecondButtonReturn else { return }
+            }
+            try await controller.start(ids)
         case "inspectFingerprint":
             guard let id = req.id else { throw Notice("请选择要体检的环境。") }
             try await controller.inspectFingerprint(id, location: req.location == true, resume: req.resume == true)
@@ -200,9 +252,9 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return false
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if interface?.controller.backupBusy == true {
+        if interface?.controller.backupBusy == true || interface?.controller.engines.modifying == true {
             let alert = NSAlert()
-            alert.messageText = "备份或恢复正在进行，请完成后再退出。"
+            alert.messageText = "文件操作正在进行，请完成后再退出。"
             alert.runModal()
             return .terminateCancel
         }

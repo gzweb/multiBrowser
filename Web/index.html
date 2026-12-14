@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="style.css">
 <script defer src="app.js"></script>
 <script defer src="tools.js"></script>
+<script defer src="engines.js"></script>
 </head>
 <body>
 <aside>
@@ -17,6 +18,7 @@
   <div class="aside-title">环境分组</div>
   <nav id="groups"></nav>
   <section class="foot">
+    <button class="quiet" id="engines"><i data-ico="globe"></i>内核管理</button>
     <button class="quiet" id="templates"><i data-ico="grid"></i>环境模板</button>
     <button class="quiet" id="resources"><i data-ico="test"></i>资源监控</button>
     <button class="quiet" id="backups"><i data-ico="lock"></i>备份与迁移</button>
@@ -171,6 +173,9 @@
       <p class="hint">仅在本机检查目录、启动参数和进程锁。启动参数已设置为关闭 Chrome 同步。系统剪贴板、手动选择的文件和设备特征仍可能共享。此检查无法判断网站是否会关联账号。</p>
     </section>
     <section id="manual" hidden>
+      <h3>内核管理与兼容性</h3>
+      <p>在「内核管理」中检测系统内核、保存当前版本的副本或从官方目录安装测试版。选择完整版本号即可锁定内核。跟随系统 Chrome 会使用系统更新后的版本。建议先保存副本，再锁定系统版本。</p>
+      <p>创建、编辑、套用模板和批量设置均可指定内核。「资料兼容性」检查已有资料是否能由所选版本打开。缺少版本或存在降级风险时不会启动。切换主版本或内核系列之前请先备份。</p>
       <h3>档案、权限与批量配置</h3>
       <p>点击「查看指纹 → 指纹档案与变更」可查看历史。编辑环境可阻止定位、相机、麦克风或通知。未勾选时由 Chrome 和网站原有权限决定。地区模板只改变网页地区，代理保护始终核对真实出口。</p>
       <p>在「环境模板」保存常用设置，创建、导入或批量设置时套用。模板不包含代理、认证或登录数据。批量设置只修改已关闭的环境。资源监控按各个环境的进程树统计。</p>
@@ -204,6 +209,35 @@
   <div class="utility-wrap">
     <header class="modal-head"><h2 id="utility-title"></h2><button id="utility-x" class="icon" aria-label="关闭"><i data-ico="close"></i></button></header>
     <div class="modal-content">
+      <section id="engine-tool" hidden>
+        <div class="segments" id="engine-tabs">
+          <button data-panel="installed">本机内核</button><button data-panel="online">官方版本</button><button data-panel="compat">资料兼容性</button>
+        </div>
+        <div id="engine-installed">
+          <div class="engine-default">
+            <label for="engine-default">默认内核</label>
+            <select id="engine-default"></select><button id="engine-choose" class="primary">应用默认</button>
+          </div>
+          <p class="hint">仅影响跟随默认的环境，下次启动生效。需要长期保留系统版本时，先保存副本再锁定。</p>
+          <div class="settings-line engine-header"><strong id="engine-count"></strong>
+            <button id="engine-rescan" class="link"><i data-ico="refresh"></i>重新扫描</button>
+            <button id="engine-import">导入本机 .app</button>
+          </div>
+          <div id="engine-local-list"></div>
+          <p id="engine-status" class="hint"></p>
+        </div>
+        <div id="engine-online" hidden>
+          <div class="settings-line"><strong>Chrome for Testing</strong><button id="engine-fetch" class="primary">获取官方版本</button></div>
+          <p class="hint">仅在点击后通过系统网络访问 Google 官方版本目录或下载源，不使用环境代理。测试版不自动更新，旧版只建议用于兼容性测试。</p>
+          <p class="hint">Mac 测试包可能采用临时签名。安装时记录 SHA-256 文件摘要，后续启动会核对本地变更。下载完成后仍需在环境中选择版本。</p>
+          <div id="engine-release-list"></div>
+        </div>
+        <div id="engine-compat" hidden>
+          <div class="settings-line"><strong id="engine-audit-count"></strong><button id="engine-audit"><i data-ico="refresh"></i>重新检查</button></div>
+          <p class="hint">核对内核选择、上次使用版本和资料目录。不启动环境，不查询代理。需要更换内核时请编辑环境或批量设置。</p>
+          <div id="engine-audit-list"></div>
+        </div>
+      </section>
       <section id="setup-tool" hidden>
         <div class="settings-line"><strong id="setup-label"></strong><select id="tool-template" aria-label="选择环境模板"></select></div>
         <label id="template-name-label" class="tool-field">模板名称<input id="template-name" maxlength="40" placeholder="例如  测试环境"></label>
@@ -238,6 +272,10 @@
           <p class="hint">管理器运行时执行，错过后下次打开补做，使用中的环境等关闭后再备份。启用后口令存入本机钥匙串。旧文件保留，请定期检查空间。</p>
         </div>
       </section>
+      <div hidden id="engine-download">
+        <div class="settings-line"><span id="engine-bytes"></span><button type="button" id="engine-cancel">取消下载</button></div>
+        <progress id="engine-progress" max="1"></progress>
+      </div>
       <p hidden id="utility-message" role="status"></p>
     </div>
     <footer class="modal-foot"><button id="remove-template" hidden>删除模板</button><div class="spacer"></div><button id="utility-close">关闭</button><button id="utility-save" class="primary" hidden>保存</button></footer>

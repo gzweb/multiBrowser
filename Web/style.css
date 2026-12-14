@@ -200,6 +200,34 @@ textarea{height:125px;resize:vertical;padding:10px;font:12px/1.65 ui-monospace,m
 .usage-box th:nth-child(2){width:11%}
 .usage-box td:last-child,.usage-box th:last-child{padding-right:12px}
 #usage-summary{font-weight:550}
+#utility:has(#engine-tool:not([hidden])){width:680px}
+#engine-download{margin-top:15px;padding:10px 13px;border-radius:9px;background:#eef4ff}
+#engine-progress{display:block;margin-top:6px;width:100%;accent-color:var(--blue)}
+#utility.working #engine-cancel{pointer-events:auto;opacity:1}
+.tool-field select{display:block;margin-top:6px;width:100%;font-size:13px}
+.engine-default,.engine-actions,.engine-row{display:flex;align-items:center;gap:8px}
+.engine-default{background:#f1f6ff;border-radius:10px;padding:13px;gap:14px;font-size:13px}
+.engine-default label{font-weight:550;flex:none}
+.engine-default select{min-width:0;flex:1;font-size:13px}
+.engine-header{margin-top:22px}
+.engine-header strong{margin-right:auto}
+#engine-local-list,#engine-release-list:not(:empty),#engine-audit-list:not(:empty){border:1px solid var(--line);border-radius:10px;margin-top:12px;overflow:hidden}
+#engine-local-list>p{padding:16px;margin:0}
+.engine-row{padding:13px;justify-content:space-between;font-size:13px;gap:14px}
+.engine-row+.engine-row{border-top:1px solid var(--line)}
+.engine-info{min-width:0;overflow-wrap:anywhere}
+.engine-info .hint,.engine-outcome{margin:3px 0 0;font-size:12px;line-height:1.55}
+.engine-info strong{font-weight:550}
+.default-engine strong{color:var(--blue)}
+.engine-actions{flex:none;justify-content:flex-end}
+.engine-actions button{font-size:12px;height:31px;padding:0 10px}
+.engine-actions .engine-remove,.engine-outcome.bad,#engine-tool .blocked,.engine-error,.details .engine-error{color:#b54332}
+.engine-outcome.ok,.engine-tag.ready{color:#10745b}
+.engine-tag{background:var(--pale);color:var(--muted);font-size:12px;border-radius:6px;padding:4px 10px}
+.engine-tag.ready{background:#eaf8f3}
+.engine-tag.blocked{background:#fff0eb}
+.engine-tag.change{color:#8b5714;background:#fff3df}
+@media(max-height:680px){.foot .quiet{height:27px}#views{margin-bottom:10px}.foot{padding-top:6px}#groups{min-height:24px}}
 @media(max-height:680px){.foot .quiet{height:29px}#views{margin-bottom:14px}.foot .clash-info{margin-top:5px;padding-top:9px}}
 #sheet:has(#health-panel:not([hidden])){width:660px}
 #proxy-alert,.health-heading,.health-actions,#health-connection{display:flex;align-items:center;gap:9px}

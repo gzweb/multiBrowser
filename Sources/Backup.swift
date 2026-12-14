@@ -94,7 +94,7 @@ enum ProfileBackup {
     ]
 
     static func allowed(_ relative: String) -> Bool {
-        if relative == "Local State" { return true }
+        if relative == "Local State" || relative == "Last Version" { return true }
         let parts = relative.split(separator:"/",omittingEmptySubsequences:false)
         guard parts.first == "Default", parts.count > 1, relative.utf8.count < 4096,
               !relative.contains("\\"), !relative.contains("\0") else { return false }
@@ -169,7 +169,7 @@ enum ProfileBackup {
                     }
                 }
             }
-            for name in ["Local State","Default"] where fm.fileExists(atPath:root.appendingPathComponent(name).path) {
+            for name in ["Local State","Last Version","Default"] where fm.fileExists(atPath:root.appendingPathComponent(name).path) {
                 try copyItem(name)
             }
             guard Isolation.lockPID(root) == nil else { throw Notice("环境正在使用，备份未发布。") }

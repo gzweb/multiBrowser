@@ -239,12 +239,78 @@ struct CoreTests {
         print("PASS simulated.processes=10 limit=10 live.guard shutdown reopen")
         print("PASS fingerprint generation migration persistence invalidation region language cache")
         try await upgrades(root.appendingPathComponent("upgrade"))
+        try await testEngines(root.appendingPathComponent("engines"))
+    }
+    @MainActor
+    static func testEngines(_ root:URL) async throws {
+        let old = EngineVersion("120.0.9.99")!, newer = EngineVersion("120.0.10.1")!
+        require(old < newer && old.major == 120, "engine.numeric")
+        for invalid in ["","12.1","0120.0.1.3","120..1.0","1.2.3.4/..","1.2.3.4\n","1.2.3.-1","0.1.2.3"] {
+            require(EngineVersion(invalid) == nil,"engine.version.input")
+        }
+        for invalid in ["../../bad","random@120.0.0.1","stable@1.0","stable@0.0.0.0","stable@@1.2.3.4"] {
+            shouldFail({try EnginePolicy.validate(invalid)},"engine.selection.input")
+        }
+        let fixture = Data(#"{"channels":{"Stable":{"version":"123.0.0.1"},"Beta":{"version":"124.0.0.1"},"Canary":{"version":"../invalid"}}}"#.utf8)
+        let history = Data(#"{"milestones":{"121":{"version":"121.0.0.2"},"122":{"version":"122.0.0.3"},"123":{"version":"123.0.0.2"}}}"#.utf8)
+        let releases = try EngineRelease.parse(fixture,milestones:history)
+        require(releases.map(\.version)==["123.0.0.1","124.0.0.1","122.0.0.3","121.0.0.2"],"engine.release.feed")
+        require(releases.allSatisfy { $0.url?.host == "storage.googleapis.com" && $0.url?.scheme == "https" },"engine.https")
+        let key = EngineFamily.testing.key(newer)
+        let draft = Draft(name:"Engine test",group:"",kind:.clash,host:"",port:0,auth:"none",
+                          options:ProfileOptions(engine:key))
+        let vault = FakeVault()
+        do {
+            let catalog = try Catalog(directory:root,vault:vault)
+            try catalog.save([draft])
+            let row = catalog.items[0]
+            var edit = draft
+            edit.id = row.id
+            edit.name = "Edited"
+            edit.options = nil
+            try catalog.save([edit])
+            require(catalog.items[0].engine == key && catalog.items[0].fingerprint == row.fingerprint,"engine.edit.keeps.pin")
+            try catalog.template(id:nil,name:"Pinned",options:ProfileOptions(engine:key))
+            try catalog.noteEngine(row.id,key:key)
+            shouldFail({ try catalog.noteEngine(row.id,key:EngineFamily.testing.key(old)) },"engine.no.rollback")
+        }
+        let catalog = try Catalog(directory:root,vault:vault)
+        let row = catalog.items[0]
+        require(row.lastEngine==key && row.engine==key && catalog.templates[0].options.engine==key,"engine.persist")
+        let library = EngineLibrary(root:root,systemRoots:[])
+        require(library.resolve(key)==nil && library.state(row).problem != nil,"engine.no.silent.fallback")
+        var contacted = false
+        let controller = Controller(catalog:catalog,detect:{Detection(port:0,source:"fixture")},connect:{_ in contacted=true})
+        try controller.configure([row.id],options:ProfileOptions(engine:"testing@999999.0.0.1"),group:nil)
+        do { try await controller.start([row.id]); require(false,"engine.absent") } catch {}
+        require(!controller.isActive && !contacted && !FileManager.default.fileExists(atPath:catalog.profile(row.id).path),"engine.preflight")
+        try controller.configure([row.id],options:ProfileOptions(engine:"default"),group:nil)
+        require(catalog.items[0].engine==nil && catalog.items[0].lastEngine==key,"engine.unlock")
+        let folder = catalog.profile(row.id)
+        try Isolation.prepare(folder)
+        let marker = folder.appendingPathComponent("Last Version")
+        try Data("120.0.8.0".utf8).write(to:marker)
+        require(try EnginePolicy.floor(row,folder:folder)==newer,"engine.floor.catalog")
+        try Data("999999.0.0.2\n".utf8).write(to:marker)
+        let floor = try EnginePolicy.floor(row,folder:folder)
+        require(floor?.major==999999,"engine.floor.disk")
+        shouldFail({ try EnginePolicy.check(newer,floor:floor) },"engine.refuse.downgrade")
+        do { try await controller.start([row.id]);require(false,"engine.rollback") } catch {}
+        require(!controller.isActive && !contacted,"engine.rollback.before.network")
+        let states = await controller.inspectEngines()
+        require(states.first?.state=="blocked","engine.audit.blocked")
+        try Data("invalid".utf8).write(to:marker)
+        shouldFail({ _ = try EnginePolicy.floor(row,folder:folder) },"engine.marker.invalid")
+        try FileManager.default.removeItem(at:marker)
+        try FileManager.default.createSymbolicLink(at:marker,withDestinationURL:folder.appendingPathComponent("Default/Preferences"))
+        shouldFail({ _ = try EnginePolicy.floor(row,folder:folder) },"engine.marker.link")
+        print("PASS engine.numeric catalog pin history batch template no.fallback rollback marker isolation")
     }
     @MainActor
     static func upgrades(_ root:URL) async throws {
         let vault = FakeVault()
         let custom = ProfileOptions(width:1190,height:800,scheme:.dark,preset:.taiwan,
-                                     blocked:[.camera,.microphone],strictProxy:true)
+                                     blocked:[.camera,.microphone],strictProxy:true,engine:"testing@125.0.1.2")
         do {
             let initial = try Catalog(directory:root,vault:vault)
             try initial.template(id:nil,name:"Template",options:custom)
@@ -276,6 +342,8 @@ struct CoreTests {
         let ids = catalog.items.map(\.id)
         let folder = catalog.profile(ids[0])
         try Isolation.prepare(folder)
+        try catalog.noteEngine(ids[0],key:"testing@125.0.1.2")
+        try Data("125.0.1.3".utf8).write(to:folder.appendingPathComponent("Last Version"))
         let fixture = Data(repeating:120,count:2_100_021)
         let path = "Default/fixture.bin"
         try fixture.write(to:folder.appendingPathComponent(path))
@@ -315,6 +383,7 @@ struct CoreTests {
         let restored=catalog.items[2]
         let copy=catalog.profile(restored.id)
         require(restored.fingerprint?.id != unchanged.first?.fingerprint?.id && restored.options == custom,"restore.settings")
+        require(try EnginePolicy.floor(restored,folder:copy)?.string=="125.0.1.3" && restored.lastEngine=="testing@125.0.1.2","engine.restore")
         require(try Data(contentsOf:copy.appendingPathComponent(path))==fixture,"restore.chunks")
         require(!fm.fileExists(atPath:copy.appendingPathComponent(skip).path),"restore.cache")
         require(catalog.items[3].credentialID==nil && catalog.items[3].needsAuthentication == true, "restore.auth")

@@ -22,6 +22,7 @@ struct Summary: Encodable {
     let needsAuthentication: Bool
     let changedDevice: Bool
     let displayRegion: ProxyRegion?
+    let engine: EngineState
 }
 
 struct Snapshot: Encodable {
@@ -33,6 +34,10 @@ struct Snapshot: Encodable {
     var nodeWarning: String?
     var audit: [IsolationRow]? = nil
     var templates = [ProfileTemplate]()
+    var engines = [EngineDescription]()
+    var engineDefault = "stable"
+    var engineWarnings = [String]()
+    var engineBusy = false
 }
 
 enum Browser {
@@ -94,16 +99,18 @@ final class Controller {
         var usingCachedRegion = false
         var port: UInt16?
         var closeAttempt = 0
+        var engine: EngineBuild?
     }
 
     let catalog: Catalog
+    let engines: EngineLibrary
     private var sessions = [UUID: Session]()
     private var problems = [UUID: String]()
     private var testing = Set<UUID>()
     private let sampler = ResourceSampler()
     private var reserved = Set<UUID>()
     private(set) var backupBusy = false
-    private let chrome: () -> URL?
+    private let testExecutable: (() -> URL?)?
     private let detect: () -> Detection
     private let nodeSource: NodeSource
     private var nodes = [String]()
@@ -120,7 +127,7 @@ final class Controller {
     var proxyAlert: (() -> Void)?
     var isActive: Bool { !sessions.isEmpty }
 
-    init(catalog: Catalog, chrome: @escaping () -> URL? = Browser.executable,
+    init(catalog: Catalog, chrome: (() -> URL?)? = nil,
          detect: @escaping () -> Detection = Detection.current,
          options: @escaping (URL, Endpoint) -> [String] = Browser.arguments,
          nodeSource: NodeSource = NodeSource(),
@@ -130,7 +137,8 @@ final class Controller {
          startPage: @escaping (URL) -> URL = { $0.appendingPathComponent("Start.html") }) {
         self.nodeSource = nodeSource
         self.catalog = catalog
-        self.chrome = chrome
+        self.testExecutable = chrome
+        self.engines = EngineLibrary(root:catalog.directory)
         self.detect = detect
         self.launchOptions = options
         self.lookup = lookup
@@ -165,6 +173,11 @@ final class Controller {
     func snapshot() -> Snapshot {
         let rows = catalog.items.map { item -> Summary in
             let s = sessions[item.id]
+            var engine = engines.state(item)
+            if let active = s?.engine {
+                engine = EngineState(key:active.key,title:active.title,protocolVersion:s?.settings?.protocolVersion,
+                                     adjustments:s?.settings?.adjustments ?? [])
+            } else if testExecutable != nil { engine = EngineState(title:"测试内核") }
             return Summary(id: item.id, name: item.name, group: item.group, host: item.host, port: item.port,
                            kind: item.kind, auth: item.credentialID != nil, state: s?.phase ?? "idle",
                            livePort: s?.port, problem: problems[item.id], busy: testing.contains(item.id) || reserved.contains(item.id),
@@ -172,10 +185,65 @@ final class Controller {
                            usingCachedRegion: s?.usingCachedRegion == true,
                            strictProxy: item.strictProxy == true, health: s?.health, report: s?.report,
                            options:item.options, needsAuthentication:item.needsAuthentication == true,
-                           changedDevice:s?.changedDevice == true, displayRegion:item.displayRegion)
+                           changedDevice:s?.changedDevice == true, displayRegion:item.displayRegion,engine:engine)
         }
-        return Snapshot(profiles: rows, clash: detect(), chrome: chrome() != nil, limit: Browser.maxCount,
-                        nodes: nodes, nodeWarning: nodeWarning, templates:catalog.templates)
+        return Snapshot(profiles: rows, clash: detect(), chrome: testExecutable?() != nil || !engines.installed.isEmpty,
+                        limit:Browser.maxCount, nodes:nodes,nodeWarning:nodeWarning,templates:catalog.templates,
+                        engines:engines.inventory,engineDefault:engines.selection,engineWarnings:engines.warnings,
+                        engineBusy:engines.busy)
+    }
+
+    func removeEngine(_ key: String) throws {
+        guard !sessions.values.contains(where:{ $0.engine?.key == key }),
+              !catalog.items.contains(where:{ $0.engine == key }),
+              !catalog.templates.contains(where:{ $0.options.engine == key }) else {
+            throw Notice("该版本仍被环境、模板或运行中的窗口使用。请先解除绑定并关闭对应环境。")
+        }
+        try engines.remove(key)
+    }
+
+    func upgradeCount(_ ids: [UUID]) -> Int {
+        engines.refresh()
+        let chosen = Set(ids)
+        return catalog.items.filter { item in
+            guard chosen.contains(item.id), sessions[item.id] == nil,
+                  let build = engines.resolve(item.engine ?? "default"),
+                  let previous = try? EnginePolicy.floor(item,folder:catalog.profile(item.id)),
+                  build.version >= previous else { return false }
+            let family = item.lastEngine.flatMap { EnginePolicy.parse($0)?.0 } ?? .stable
+            return previous.major != build.version.major || family != build.family
+        }.count
+    }
+
+    func inspectEngines() async -> [EngineAudit] {
+        engines.refresh()
+        let plans = catalog.items.map { item in
+            (item,catalog.profile(item.id),engines.resolve(item.engine ?? "default"),
+             sessions[item.id]?.engine,engines.state(item))
+        }
+        return await Task.detached(priority:.userInitiated) {
+            plans.map { row,folder,build,live,info -> EngineAudit in
+                func result(_ state:String,_ text:String) -> EngineAudit {
+                    EngineAudit(id:row.id,state:state,title:info.title,detail:text)
+                }
+                guard let build = build else { return result("blocked",info.problem ?? "未找到内核。") }
+                do {
+                    try Isolation.validate(folder)
+                    if live == nil, Isolation.lockPID(folder) != nil { return result("blocked","资料目录已被其他进程占用。") }
+                    let last = try EnginePolicy.floor(row,folder:folder)
+                    try EnginePolicy.check(build.version,floor:last)
+                    if let live = live, live.key != build.key { return result("change","当前运行 \(live.title)，下次启动切换。") }
+                    if let last = last {
+                        let family = row.lastEngine.flatMap { EnginePolicy.parse($0)?.0 } ?? .stable
+                        if last.major != build.version.major || family != build.family {
+                            return result("change","资料版本 \(last.string)。更换系列或主版本前建议备份。")
+                        }
+                        return result("ready","资料版本 \(last.string)，可使用此内核。")
+                    }
+                    return result("new","尚无历史版本，启动时会验证内核。")
+                } catch { return result("blocked",(error as? Notice)?.message ?? "资料版本无法核对。") }
+            }
+        }.value
     }
 
     private func requireIdle(_ id: UUID) throws {
@@ -314,6 +382,12 @@ final class Controller {
             s.health.previousRegion = old.country + " · " + old.timeZone
             proxyAlert?()
         }
+        if let build = s.engine {
+            guard try EngineBuild.inspect(build.bundle,managed:build.managed) == build else {
+                throw Notice("内核在启动期间发生变化，请重新检测。")
+            }
+            try EnginePolicy.check(build.version,floor:EnginePolicy.floor(row,folder:folder))
+        }
         try catalog.storeRegion(region, for: row)
         try Browser.prepare(folder, catalog.find(id))
         let process = Process()
@@ -321,7 +395,8 @@ final class Controller {
         process.standardError = FileHandle.nullDevice
         if arguments.contains("--remote-debugging-pipe") {
             let settings = try ChromeSettings(process, executable: executable, arguments: arguments,
-                                              fingerprint: fingerprint, region: try row.regionMode.resolve(region), blocked:row.privacy)
+                                              fingerprint:fingerprint, region:try row.regionMode.resolve(region),
+                                              blocked:row.privacy,expectedVersion:s.engine?.version)
             settings.failed = { [weak self, weak s] in
                 guard let self = self, let s = s, self.sessions[id] === s, s.phase == "running" else { return }
                 self.problems[id] = "部分页面未能应用环境指纹，请关闭并重启环境。"
@@ -350,7 +425,10 @@ final class Controller {
         try process.run()
         var reading: BrowserReading?
         if let settings = s.settings {
-            do { reading = try await settings.start(page: startPage(folder)) }
+            do {
+                reading = try await settings.start(page: startPage(folder))
+                if let build = s.engine { try catalog.noteEngine(id,key:build.key) }
+            }
             catch {
                 if process.isRunning && s.phase == "starting" { process.terminate() }
                 throw error
@@ -364,32 +442,67 @@ final class Controller {
     }
 
     func start(_ ids: [UUID]) async throws {
-        guard !exiting, let executable = chrome() else { throw Notice("请先在应用程序目录中安装 Google Chrome。") }
+        guard !exiting else { throw Notice("管理器正在退出。") }
+        guard !engines.modifying else { throw Notice("内核正在安装，请稍后再试。") }
+        engines.refresh()
         var unique = Set<UUID>()
         let rows = try ids.filter { unique.insert($0).inserted && sessions[$0] == nil }.map { try catalog.find($0) }
         guard !rows.isEmpty else { throw Notice("没有可启动的环境。") }
         guard sessions.count + rows.count <= Browser.maxCount else {
             throw Notice("同时最多启动 10 个环境，当前还可启动 \(Browser.maxCount - sessions.count) 个。")
         }
+        var plans = [UUID:EngineBuild]()
         for row in rows {
-            try requireIdle(row.id)
-            try Isolation.validate(catalog.profile(row.id))
+            do {
+                try requireIdle(row.id)
+                let folder = catalog.profile(row.id)
+                try Isolation.validate(folder)
+                if testExecutable == nil {
+                    guard let build = engines.resolve(row.engine ?? "default") else {
+                        throw Notice(engines.state(row).problem ?? "未找到所选内核。")
+                    }
+                    try EnginePolicy.check(build.version,floor:EnginePolicy.floor(row,folder:folder))
+                    plans[row.id] = build
+                }
+            } catch {
+                if let notice = error as? Notice { problems[row.id] = notice.message }
+                throw error
+            }
         }
         let detected = detect()
         let reservations = rows.map { row -> (Environment, Session) in
             let session = Session()
+            session.engine = plans[row.id]
             sessions[row.id] = session
             problems[row.id] = nil
             return (row, session)
         }
         changed?()
+        // Verify each distinct bundle once per batch before opening ANY profile.
+        var verified = Set<URL>()
+        for build in plans.values where verified.insert(build.bundle).inserted {
+            do { _ = try await engines.validate(build) }
+            catch {
+                for (row, session) in reservations {
+                    if session.engine == build {
+                        problems[row.id] = (error as? Notice)?.message ?? "内核兼容性检查失败。"
+                    }
+                    discard(row.id,session)
+                }
+                throw error
+            }
+        }
         // Stagger launches while allowing slow proxy lookups to overlap.
         let launches = reservations.enumerated().map { index, pair in
             Task { @MainActor () -> String? in
                 let (row, session) = pair
                 if index > 0 { try? await Task.sleep(nanoseconds: UInt64(index) * 160_000_000) }
                 if session.phase == "stopping" || exiting { discard(row.id, session); return nil }
-                do { try await open(row, executable, detected, session); return nil }
+                do {
+                    guard let executable = session.engine?.executable ?? testExecutable?() else { throw Notice("找不到可用内核。") }
+                    try await open(row, executable, detected, session)
+                    return nil
+                }
                 catch {
                     let message = (error as? Notice)?.message ?? "启动失败，请检查 Chrome 和本地数据目录。"
                     let stopped = session.phase == "stopping"
@@ -541,9 +654,16 @@ extension Controller {
         try await checkRoute(id, s, region: true, resume: resume)
         guard !s.health.paused else { throw Notice(s.health.reason ?? "代理仍处于暂停状态。") }
         guard let settings = s.settings else { return }
-        let reading = try? await settings.inspect(location: location)
+        let reading: BrowserReading?
+        do { reading = try await settings.inspect(location:location) }
+        catch {
+            #if CHROME_TEST
+            print("CHECK manual.probe.failure notice=\(error is Notice)")
+            #endif
+            if sessions[id] === s, s.phase == "running" { report(try catalog.find(id),s,nil) }
+            throw (error as? Notice) ?? Notice("本机核验未完成，请保持核验页打开后重试。")
+        }
         guard sessions[id] === s, s.phase == "running" else { return }
         report(try catalog.find(id), s, reading)
-        if reading == nil { throw Notice("本机核验未完成，请保持核验页打开后重试。") }
     }
 }

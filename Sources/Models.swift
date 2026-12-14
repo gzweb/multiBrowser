@@ -55,11 +55,15 @@ struct Environment: Codable, Equatable {
     var preset: RegionPreset?
     var blocked: Set<SiteRestriction>?
     var needsAuthentication: Bool?
+    var engine: String?
+    var lastEngine: String?
 
     func validate() throws {
         try fingerprint?.validate()
         try region?.validate()
         try record?.validate()
+        try EnginePolicy.validate(engine ?? "default")
+        if let key = lastEngine, EnginePolicy.parse(key) == nil { throw Notice("上次内核版本无效。") }
         guard !name.trimmed.isEmpty, name.count <= 60, group.count <= 36,
               !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
               !group.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
@@ -225,7 +229,8 @@ struct Draft: Decodable {
                                fingerprint: previous?.fingerprint ?? .generate(),
                                strictProxy: strictProxy ?? previous?.strictProxy,
                                record: previous?.record ?? .make(legacy: previous != nil),
-                               preset: previous?.preset, blocked: previous?.blocked)
+                               preset: previous?.preset, blocked: previous?.blocked,
+                               engine:previous?.engine,lastEngine:previous?.lastEngine)
         if let options = options { try next.apply(options) }
         if let old = previous, old.kind == kind, old.host == normalizedHost, old.port == port,
            old.node == node, auth == "keep" || (auth == "none" && old.credentialID == nil) {
@@ -415,6 +420,21 @@ final class Catalog {
         next[i].record = record
         try write(next)
         return changed
+    }
+
+    func noteEngine(_ id: UUID, key: String) throws {
+        guard let index = items.firstIndex(where: { $0.id == id }), let (_,version) = EnginePolicy.parse(key) else {
+            throw Notice("无法记录环境内核。")
+        }
+        let row = items[index]
+        try EnginePolicy.check(version, floor:EnginePolicy.storedFloor(row))
+        if row.lastEngine == key { return }
+        var next = items
+        next[index].lastEngine = key
+        if let old = row.lastEngine {
+            next[index].record?.add("启动内核 \(EnginePolicy.title(old)) → \(EnginePolicy.title(key))")
+        } else { next[index].record?.add("记录启动内核 \(EnginePolicy.title(key))") }
+        try write(next)
     }
 
     func appendRestored(_ rows: [Environment]) throws {

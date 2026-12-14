@@ -11,6 +11,11 @@ final class ChromeSettings {
     private let fingerprint: BrowserFingerprint
     private let region: ProxyRegion
     private let blocked: Set<SiteRestriction>
+    private let expectedVersion: EngineVersion?
+    private(set) var protocolVersion: String?
+    private(set) var runtimeVersion: EngineVersion?
+    private(set) var adjustments: [String] = []
+    private struct Rejection: Error { let code: Int }
     private var serial = 0
     private var buffer = Data()
     private var pending = [Int: CheckedContinuation<[String: Any], Error>]()
@@ -19,10 +24,15 @@ final class ChromeSettings {
     private var earlyResults: [String: Result<String, Error>]? = [:]
     private var closed = false
     private var sessions = Set<String>()
+    #if CHROME_TEST
+    private var probeStage = "none"
+    #endif
     var failed: (() -> Void)?
 
     init(_ process: Process, executable: URL, arguments: [String],
-         fingerprint: BrowserFingerprint, region: ProxyRegion, blocked: Set<SiteRestriction> = []) throws {
+         fingerprint: BrowserFingerprint, region: ProxyRegion, blocked: Set<SiteRestriction> = [],
+         expectedVersion: EngineVersion? = nil) throws {
+        self.expectedVersion = expectedVersion
         self.blocked = blocked
         self.fingerprint = fingerprint
         self.region = region
@@ -58,6 +68,18 @@ final class ChromeSettings {
             }
             DispatchQueue.main.async { [weak self] in self?.stop() }
         }
+        let identity = try await send("Browser.getVersion")
+        guard let product = identity["product"] as? String, let token = product.split(separator:"/").last,
+              let version = EngineVersion(String(token)),
+              let protocolNumber = identity["protocolVersion"] as? String,
+              protocolNumber.range(of:"^[0-9]{1,3}[.][0-9]{1,3}$",options:.regularExpression) != nil else {
+            throw Notice("内核没有提供有效的版本或调试协议。")
+        }
+        guard expectedVersion == nil || version == expectedVersion else {
+            throw Notice("实际启动版本与所选内核不一致，请刷新内核列表。")
+        }
+        runtimeVersion = version
+        protocolVersion = protocolNumber
         try await send("Target.setAutoAttach", Self.autoAttach)
         // Scope to the current browser context. Never grant new permissions here.
         for item in blocked {
@@ -70,10 +92,10 @@ final class ChromeSettings {
         }
         #endif
         let (id, session) = try await createPage(["newWindow": true, "width": fingerprint.width, "height": fingerprint.height])
-        let window = try await send("Browser.getWindowForTarget", ["targetId": id])
+        let window = try await send("Browser.getWindowForTarget", ["targetId": id], optionalWindow:true)
         if let windowID = window["windowId"] as? Int {
             let bounds = ["width": fingerprint.width, "height": fingerprint.height]
-            try await send("Browser.setWindowBounds", ["windowId": windowID, "bounds": bounds])
+            try await send("Browser.setWindowBounds", ["windowId": windowID, "bounds": bounds], optionalWindow:true)
         }
         let reading = try? await measure(id, session, url: nil, location: false)
         try await navigate(page, session)
@@ -92,18 +114,42 @@ final class ChromeSettings {
         earlyResults = [:]
         var params = options
         params["url"] = "about:blank"
-        let created = try await send("Target.createTarget", params)
-        guard let id = created["targetId"] as? String, !closed else { throw Self.failure }
-        let session: String = try await withCheckedThrowingContinuation { continuation in
-            startTarget = id
-            ready = continuation
-            if let result = earlyResults?[id] { finishStart(result) }
-            earlyResults = nil
-            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
-                if self?.startTarget == id { self?.finishStart(.failure(Self.failure)) }
-            }
+        let created: [String:Any]
+        do { created = try await send("Target.createTarget", params) }
+        catch let error as Rejection where error.code == -32602 && params["width"] != nil {
+            adjust("新窗口改用启动尺寸参数")
+            created = try await send("Target.createTarget", ["url":"about:blank","newWindow":true])
         }
-        return (id, session)
+        guard let id = created["targetId"] as? String, !closed else { throw Self.failure }
+        do {
+            let session: String = try await withCheckedThrowingContinuation { continuation in
+                startTarget = id
+                ready = continuation
+                if let result = earlyResults?[id] { finishStart(result) }
+                earlyResults = nil
+                if options["background"] as? Bool == true {
+                    // A background tab can remain uninitialised under memory
+                    // pressure. Wake only our own pending probe, never a user tab.
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds:1_500_000_000)
+                        guard let self = self, self.startTarget == id else { return }
+                        self.adjust("后台核验页延迟，已激活本机核验页")
+                        _ = try? await self.send("Target.activateTarget", ["targetId":id])
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+                    guard self?.startTarget == id else { return }
+                    #if CHROME_TEST
+                    print("CHECK page.attachment.timeout")
+                    #endif
+                    self?.finishStart(.failure(Notice("新标签页初始化超时，请重试。")))
+                }
+            }
+            return (id,session)
+        } catch {
+            _ = try? await send("Target.closeTarget",["targetId":id])
+            throw error
+        }
     }
 
     private func finishStart(_ result: Result<String, Error>) {
@@ -127,7 +173,24 @@ final class ChromeSettings {
 
     @discardableResult
     private func send(_ method: String, _ params: [String: Any] = [:],
-                      to session: String? = nil) async throws -> [String: Any] {
+                      to session: String? = nil, optionalWindow: Bool = false) async throws -> [String: Any] {
+        do { return try await request(method,params,to:session) }
+        catch let error as Rejection {
+            #if CHROME_TEST
+            print("CHECK protocol \(method) \(error.code)")
+            #endif
+            if optionalWindow && [-32601,-32602,-32000].contains(error.code) {
+                adjust("窗口控制受限，保留启动尺寸并实测窗口")
+                return [:]
+            }
+            if method == "Target.createTarget", params["width"] != nil, error.code == -32602 { throw error }
+            throw Notice("当前内核拒绝了 \(method)（\(error.code)），请运行兼容性检测或更换内核。")
+        }
+    }
+    private func adjust(_ note: String) {
+        if !adjustments.contains(note) { adjustments.append(note) }
+    }
+    private func request(_ method: String,_ params: [String:Any],to session: String?) async throws -> [String:Any] {
         guard !closed else { throw Self.failure }
         serial += 1
         let id = serial
@@ -141,8 +204,19 @@ final class ChromeSettings {
                 do { try handle.write(contentsOf: packet) }
                 catch { DispatchQueue.main.async { [weak self] in self?.stop() } }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
-                self?.pending.removeValue(forKey: id)?.resume(throwing: Self.failure)
+            // The first reply also waits for macOS to launch a newly copied app.
+            // Keep later commands on the shorter interactive deadline.
+            let starting = method == "Browser.getVersion" && runtimeVersion == nil
+            let timeout: TimeInterval = starting ? 90 : 12
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+                guard let response = self?.pending.removeValue(forKey:id) else { return }
+                #if CHROME_TEST
+                print("CHECK timeout \(method)")
+                #endif
+                let message = starting
+                    ? "内核在 90 秒内未完成启动。请检查 macOS 的打开提示，再到「内核管理」重新检测。"
+                    : "内核响应超时（\(method)），请稍后重试。"
+                response.resume(throwing: Notice(message))
             }
         }
     }
@@ -162,7 +236,7 @@ final class ChromeSettings {
                         response.resume(returning: [:])
                         continue
                     }
-                    response.resume(throwing: Self.failure)
+                    response.resume(throwing: Rejection(code:error["code"] as? Int ?? 0))
                 }
                 else { response.resume(returning: json["result"] as? [String: Any] ?? [:]) }
                 continue
@@ -199,7 +273,7 @@ final class ChromeSettings {
             result = .success(session)
         } catch {
             guard sessions.contains(session) else { return }
-            result = .failure(Self.failure)
+            result = .failure(error)
             failed?()
             // A closed or incompatible target must never leave a tab paused.
             _ = try? await send("Runtime.runIfWaitingForDebugger", to: session)
@@ -212,9 +286,16 @@ final class ChromeSettings {
 extension ChromeSettings {
     /// The only non-blank origin used for measurement is our own loopback page.
     func inspect(location: Bool) async throws -> BrowserReading {
+        #if CHROME_TEST
+        probeStage = "listener"
+        defer { if probeStage != "done" {print("CHECK probe.stage \(probeStage)")} }
+        #endif
         let probe = try LocalProbe()
         defer { probe.stop() }
         let url = try await probe.start(language: region.language)
+        #if CHROME_TEST
+        probeStage = "create"
+        #endif
         let (id, session) = try await createPage(["background": !location])
         do {
             #if CHROME_TEST
@@ -222,9 +303,21 @@ extension ChromeSettings {
                 try await send("Browser.grantPermissions", ["origin": "http://127.0.0.1:\(port)", "permissions": ["geolocation"]])
             }
             #endif
+            #if CHROME_TEST
+            probeStage = "navigate"
+            #endif
             try await navigate(url, session)
+            #if CHROME_TEST
+            probeStage = "measure"
+            #endif
             let result = try await measure(id, session, url: url, location: location)
+            #if CHROME_TEST
+            probeStage = "close"
+            #endif
             try await send("Target.closeTarget", ["targetId": id])
+            #if CHROME_TEST
+            probeStage = "done"
+            #endif
             return result
         } catch {
             _ = try? await send("Target.closeTarget", ["targetId": id])
@@ -233,9 +326,7 @@ extension ChromeSettings {
     }
 
     private func measure(_ id: String, _ session: String, url: URL?, location: Bool) async throws -> BrowserReading {
-        let actual = try await send("Browser.getVersion")
-        guard let product = actual["product"] as? String, let version = product.split(separator: "/").last,
-              version.count < 32, version.allSatisfy({ $0.isNumber || $0 == "." }) else { throw Self.failure }
+        guard let version = runtimeVersion else { throw Self.failure }
         let target = url?.absoluteString ?? "about:blank"
         let zone = String(decoding: try JSONEncoder().encode(region.timeZone), as: UTF8.self)
         let expression = """
@@ -245,6 +336,7 @@ extension ChromeSettings {
           return {
             os: navigator.platform.startsWith('Mac') ? 'macOS' : '其他',
             screenWidth: screen.width, screenHeight: screen.height,
+            actualWidth: window.outerWidth, actualHeight: window.outerHeight,
             cores: navigator.hardwareConcurrency || null, memory: Math.round(navigator.deviceMemory || 0) || null,
             major: Number((navigator.userAgent.match(/Chrome\\/(\\d+)/) || [0,0])[1]),
             language: navigator.language, locale: Intl.NumberFormat().resolvedOptions().locale, timeZone,
@@ -255,19 +347,40 @@ extension ChromeSettings {
         })()
         """
         // Navigation can be acknowledged before the local document has committed.
-        for _ in 0..<24 {
-            let response = try await send("Runtime.evaluate", ["expression": expression, "returnByValue": true], to: session)
+        for _ in 0..<60 {
+            let response: [String:Any]
+            do {
+                response = try await request("Runtime.evaluate", ["expression": expression, "returnByValue": true], to: session)
+            } catch let error as Rejection where error.code == -32000 && sessions.contains(session) {
+                // Chrome may replace the renderer between navigation and commit.
+                // Retry only the read-only measurement on our own target.
+                try await Task.sleep(nanoseconds:80_000_000)
+                continue
+            }
             if let result = response["result"] as? [String: Any], let values = result["value"] as? [String: Any],
                url == nil || values["header"] is String {
+                #if CHROME_TEST
+                if url != nil { probeStage = "bounds" }
+                #endif
                 var reading = try JSONDecoder().decode(BrowserReading.self, from: JSONSerialization.data(withJSONObject: values))
-                let window = try await send("Browser.getWindowForTarget", ["targetId": id])
-                guard let bounds = window["bounds"] as? [String: Any], let width = bounds["width"] as? Int,
-                      let height = bounds["height"] as? Int else { throw Self.failure }
-                reading.chromeVersion = String(version)
+                let window = try await send("Browser.getWindowForTarget", ["targetId": id], optionalWindow:true)
+                let bounds = window["bounds"] as? [String: Any]
+                guard let width = (bounds?["width"] ?? values["actualWidth"]) as? Int,
+                      let height = (bounds?["height"] ?? values["actualHeight"]) as? Int,
+                      width > 0, height > 0 else {
+                    try await Task.sleep(nanoseconds:80_000_000)
+                    continue
+                }
+                reading.chromeVersion = version.string
                 reading.width = width
                 reading.height = height
                 if url != nil { reading.headerMatches = values["header"] as? String == "true" }
-                if location, let url = url { reading.locationMatches = try await verifyPosition(session, url) }
+                if location, let url = url {
+                    #if CHROME_TEST
+                    probeStage = "location"
+                    #endif
+                    reading.locationMatches = try await verifyPosition(session, url)
+                }
                 return reading
             }
             try await Task.sleep(nanoseconds: 80_000_000)

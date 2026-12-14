@@ -59,7 +59,22 @@ function optionForm(name,data={},batch=false) {
     label.append(box,title)
     privacy.append(label)
   }
-  root.replaceChildren(fields,caption,privacy,el('p','hint','勾选表示阻止，未勾选时沿用 Chrome 权限。固定地区会覆盖网页语言、时区和定位，不改变代理出口。'))
+  const kernel=el('label','tool-field','浏览器内核'),versions=el('select')
+  versions.id=name+'-engine'
+  engineOptions(versions,data.engine??(batch?'':'default'),batch,true)
+  kernel.append(versions)
+  const tip=el('p','hint')
+  const refresh=()=>{
+    const key=versions.value,previous=name==='editor'?editing?.engine?.previous:null
+    const current=(store.engines||[]).find(item=>item.key===key)
+    const missing=key.includes('@')&&!current
+    tip.classList.toggle('engine-error',missing)
+    tip.textContent=(missing?'本机缺少所选内核，请先安装或改选其他版本。':key.includes('@')?'锁定完整版本。系统内核建议先在「内核管理」保存副本。':'选择完整版本可以锁定内核。')+
+      (previous?' 资料版本 '+previous+'，无法降级打开。':'')
+  }
+  versions.onchange=refresh
+  refresh()
+  root.replaceChildren(kernel,tip,fields,caption,privacy,el('p','hint','勾选表示阻止，未勾选时沿用 Chrome 权限。固定地区会覆盖网页语言、时区和定位，不改变代理出口。'))
 }
 function readOptions(name) {
   const read=key=>$(name+'-'+key).value
@@ -68,7 +83,7 @@ function readOptions(name) {
   if(width&&(!Number.isInteger(+width)||!Number.isInteger(+height)||+width<800||+width>4096||+height<600||+height>2160))
     throw new Error('窗口宽度应为 800–4096，高度应为 600–2160。')
   const blocked=[...$(name+'-options').querySelectorAll('.permission-list input:checked')].map(node=>node.value)
-  return {width:width?+width:undefined,height:height?+height:undefined,scheme:read('scheme')||undefined,
+  return {engine:read('engine')||undefined,width:width?+width:undefined,height:height?+height:undefined,scheme:read('scheme')||undefined,
     preset:read('preset')||undefined,blocked:name==='setup'&&tool==='batch'&&!$('apply-privacy').checked?undefined:blocked}
 }
 function prepareEditor(profile) {
@@ -132,6 +147,7 @@ function openTool(next,title) {
   $('setup-tool').hidden=!['batch','templates'].includes(next)
   $('resource-tool').hidden=next!=='resources'
   $('backup-tool').hidden=next!=='backups'
+  $('engine-tool').hidden=next!=='engines'
   $('utility-save').hidden=$('setup-tool').hidden
   $('remove-template').hidden=true
   message()

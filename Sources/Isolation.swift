@@ -53,6 +53,7 @@ enum Isolation {
         try inspect(download.deletingLastPathComponent())
         try inspect(download)
         guard try inspect(profile) != nil else {return}
+        try inspect(profile.appendingPathComponent("Last Version"), file:true)
         for folder in ["Default","BrowserCache","Default/Network","Default/Cache","Default/Code Cache",
                        "Default/Local Storage","Default/Local Storage/leveldb","Default/Session Storage",
                        "Default/IndexedDB","Default/Extensions","Default/Local Extension Settings",

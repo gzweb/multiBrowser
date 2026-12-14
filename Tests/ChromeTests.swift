@@ -171,8 +171,54 @@ struct ChromeTests {
     }
 
     @MainActor
+    static func testLibrary(download: Bool) async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:root,withIntermediateDirectories:false)
+        defer { try? fm.removeItem(at:root) }
+        let library = EngineLibrary(root:root)
+        var phase = "discovery"
+        do {
+            guard let stable = library.defaultBuild else { throw Notice("engine.missing") }
+            phase = "system.verify"
+            let check = try await library.validate(stable)
+            guard check.passed && check.protocolVersion != nil else { throw Notice("engine.system") }
+            print("PASS engine.system protocol launch local.page")
+            phase = "copy"
+            let key = try await library.install(source:stable.bundle)
+            guard let saved = library.resolve(key), saved.managed, saved.version == stable.version else { throw Notice("engine.copy") }
+            phase = "copy.probe"
+            _ = try await library.validate(saved)
+            try library.choose(key)
+            guard EngineLibrary(root:root).defaultBuild?.key == key else { throw Notice("engine.default") }
+            print("PASS engine.copy pin default.reload")
+            guard download else { return }
+            phase = "online.catalog"
+            let feed = try await EngineInstaller.releases()
+            guard let chosen = feed.first, chosen.channel == "Stable" else { throw Notice("engine.feed") }
+            phase = "online.download"
+            let picked = try await library.download(chosen)
+            guard let testing = library.resolve(picked), testing.managed, testing.family == .testing else { throw Notice("engine.official") }
+            print("PASS engine.official.install")
+            phase = "online.probe"
+            _ = try await library.validate(testing)
+            phase = "online.integrity"
+            let extra = testing.bundle.appendingPathComponent("test-changed")
+            try Data("synthetic".utf8).write(to:extra,options:.withoutOverwriting)
+            guard (try? testing.verify()) == nil else { throw Notice("engine.tamper") }
+            print("PASS engine.official.probe digest.tamper")
+        } catch {
+            print("CHECK engine.phase \(phase)")
+            throw error
+        }
+    }
+    @MainActor
     static func run() async throws {
-        guard let chrome = Browser.executable() else {throw Notice("no.chrome")}
+        if CommandLine.arguments.contains("--engines") {
+            try await testLibrary(download:CommandLine.arguments.contains("--official"))
+            return
+        }
+        guard Browser.executable() != nil else {throw Notice("no.chrome")}
         let window = CommandLine.arguments.contains("--window")
         let count = window ? 1 : CommandLine.arguments.contains("--small") ? 4 :
             (ProcessInfo.processInfo.physicalMemory >= 12*1024*1024*1024 ? 10 : 4)
@@ -204,9 +250,15 @@ struct ChromeTests {
                                     password:pinned == nil ? auth?.password:nil,node:pinned,
                                     options:index==1 ? ProfileOptions(preset:.japan,blocked:Set(SiteRestriction.allCases)) : nil)])
         }
-        let app = Controller(catalog:catalog,chrome:{chrome},detect:{Detection(port:auto,source:"fixture")},options:{dir,ep in
+        let app = Controller(catalog:catalog,detect:{Detection(port:auto,source:"fixture")},options:{dir,ep in
             let args = Browser.arguments(directory:dir,proxy:ep)
-            return args + (window ? [] : ["--headless=new"]) + ["--use-mock-keychain","--no-pings","--disable-background-networking",
+            // macOS can occlude the fixture window while a test runs. Keep its
+            // page callbacks scheduled without changing production launch flags.
+            let display = window
+                ? ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
+                   "--disable-background-timer-throttling"]
+                : ["--headless=new"]
+            return args + display + ["--use-mock-keychain","--no-pings","--disable-background-networking",
                            "--disable-sync","--disable-component-update","--disable-default-apps","--disable-extensions",
                            "--disable-gpu","--disable-domain-reliability","--password-store=basic",
                            "--disable-popup-blocking","--unsafely-treat-insecure-origin-as-secure=http://browser.test",
@@ -219,6 +271,8 @@ struct ChromeTests {
         })
         let ids = catalog.items.map(\.id)
         let fingerprints = catalog.items.map(\.fingerprint)
+        guard let key = app.engines.defaultBuild?.key else { throw Notice("engine.default") }
+        try app.configure([ids[0]],options:ProfileOptions(engine:key),group:nil)
         do {
             for round in 1...2 {
                 var current = round==1 ? ids : Array(ids.prefix(6))
@@ -243,6 +297,12 @@ struct ChromeTests {
                 }
                 let target = round==1 ? count: count+current.count
                 try await app.start(current)
+                for profile in app.snapshot().profiles where current.contains(profile.id) {
+                    guard profile.engine.key == key, profile.engine.protocolVersion != nil,
+                          try catalog.find(profile.id).lastEngine == key else { throw Notice("engine.runtime") }
+                }
+                guard try catalog.find(current[0]).engine == key else { throw Notice("engine.restored.pin") }
+                print("PASS engine full.version protocol pin")
                 guard catalog.items.prefix(count).map(\.fingerprint) == fingerprints else { throw Notice("fingerprint.changed") }
                 for profile in app.snapshot().profiles where current.contains(profile.id) {
                     guard let report = profile.report, !report.needsReview else {
@@ -284,7 +344,12 @@ struct ChromeTests {
                     }
                     await counts.outage(false)
                 }
-                try await app.inspectFingerprint(current[0], location: round == 2, resume: round == 1)
+                do { try await app.inspectFingerprint(current[0], location: round == 2, resume: round == 1) }
+                catch {
+                    let health = app.snapshot().profiles.first { $0.id == current[0] }?.health
+                    print("CHECK inspection paused=\(health?.paused == true) monitoring=\(health?.checking == true)")
+                    throw error
+                }
                 let first = app.snapshot().profiles.first { $0.id == current[0] }
                 guard first?.health?.paused == false else { throw Notice("resume") }
                 let inspection = first?.report
@@ -299,6 +364,14 @@ struct ChromeTests {
                     throw Notice("manual.report")
                 }
                 print("CHECK manual.report passed")
+                if round == 1 && CommandLine.arguments.contains("--stress") {
+                    for id in current {
+                        try await app.inspectFingerprint(id)
+                        let p = app.snapshot().profiles.first { $0.id == id }
+                        guard p?.report?.needsReview == false else { throw Notice("background.inspect") }
+                    }
+                    print("PASS background.probe all.profiles")
+                }
                 let check = app.inspectIsolation().filter{current.contains($0.id)}
                 if window {
                     try app.focus(current[0])

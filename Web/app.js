@@ -114,7 +114,9 @@ function paint() {
   $('available').textContent = store.nodes?.length ? store.nodes.length+' 条节点线路' : '未读到节点'
   $('available').title = store.nodeWarning || '从本机 Clash 读取的节点数量，未测公网出口。'
   $('local-port').title = store.clash.source+'，不代表连通状态'
-  $('browser').textContent = store.chrome?'Google Chrome  ·  本机存储':'未找到 Google Chrome'
+  const defaultKey = store.engineDefault || 'stable'
+  const localEngine = (store.engines||[]).find(item=>defaultKey==='stable'?item.family==='stable' && item.system:item.key===defaultKey)
+  $('browser').textContent = localEngine?'默认 · '+localEngine.title+' '+localEngine.version:'请在内核管理中选择默认版本'
   $('warnings').hidden = store.chrome
   const paused = all.filter(p=>p.health?.paused)
   const changed = all.filter(p=>p.health?.previousRegion)
@@ -124,13 +126,13 @@ function paint() {
     paused.length+' 个环境已暂停代理转发，浏览器窗口仍保留。':
     changed.length+' 个环境的出口地区与上次不同，请核对。'
   $('proxy-alert-open').onclick = () => { if(attention) openSheet('fingerprint',attention) }
-  $('warnings').textContent = '请在应用程序目录安装 Google Chrome 后再启动环境。'
+  $('warnings').textContent = '没有可用内核。请在左侧「内核管理」中导入或安装。'
   const q = $('query').value.trim().toLowerCase()
   const kind = $('kind').value
   filtered = all.map((p,i)=>({...p,index:i+1,actual:p.livePort || p.port || store.clash.port})).filter(p =>
     (current==='all' || current==='active' && active(p) || current==='idle' && !active(p) || current==='g:'+p.group) &&
     (!kind || p.kind===kind) &&
-    (!q || [p.name,p.group,p.node||'',types[p.kind],p.host,p.node?'':String(p.actual),number(p.index)].some(s=>s.toLowerCase().includes(q))))
+    (!q || [p.name,p.group,p.node||'',types[p.kind],p.host,p.node?'':String(p.actual),number(p.index),p.engine?.title||''].some(s=>s.toLowerCase().includes(q))))
   $('total').textContent = filtered.length
   $('summary').textContent = filtered.length===all.length?'共 '+all.length+' 个环境':'显示 '+filtered.length+' / '+all.length+' 个环境'
   $('rows').replaceChildren(...filtered.map(row))
@@ -154,8 +156,10 @@ function row(p) {
   cell().append(cb)
   cell('number',number(p.index))
   const identity = el('div','cell'), detail = el('div','details')
-  detail.append(el('strong','name',p.name),el('small','',p.group||'未分组'))
-  detail.title = p.name
+  const major=p.engine?.key?.split('@')[1]?.split('.')[0]
+  const engineLabel=p.engine?.problem?'内核待处理':major?'内核 '+major:''
+  detail.append(el('strong','name',p.name),el('small',p.engine?.problem?'engine-error':'',[p.group||'未分组',engineLabel].filter(Boolean).join(' · ')))
+  detail.title = [p.name,p.engine?.title,p.engine?.problem].filter(Boolean).join(' · ')
   identity.append(el('div','avatar av'+((p.index-1)%5),Array.from(p.name)[0].toUpperCase()),detail)
   const files=el('button','icon files')
   files.type='button'
@@ -207,6 +211,7 @@ function row(p) {
   }
   if (!active(p)) {
     if(p.needsAuthentication) button('start','edit','重新设置代理认证',()=>openSheet('edit',p),p.busy,'设置')
+    else if(p.engine?.problem) button('start','edit',p.engine.problem,()=>openSheet('edit',p),p.busy,'内核')
     else button('start','play','启动环境',()=>act('start',{ids:[p.id]}),!store.chrome||p.busy,'启动')
   } else {
     button('focus','arrow','前往浏览器窗口',()=>act('focus',{id:p.id}),p.state!=='running','前往')
@@ -246,7 +251,7 @@ function syncSelection() {
   $('all').indeterminate = !!selected.size && selected.size<filtered.length
   $('batch').hidden = !selected.size
   $('chosen').textContent = '已选 '+selected.size+' 个'
-  $('start-many').disabled = !store.chrome || !filtered.some(p=>selected.has(p.id)&&!active(p)&&!p.busy)
+  $('start-many').disabled = !store.chrome || !filtered.some(p=>selected.has(p.id)&&!active(p)&&!p.busy&&!p.engine?.problem&&!p.needsAuthentication)
   $('stop-many').disabled = !filtered.some(p=>selected.has(p.id)&&active(p))
 }
 $('all').onchange = () => { selected = new Set($('all').checked?filtered.map(p=>p.id):[]); syncSelection() }
@@ -431,7 +436,7 @@ function drawHealth(p) {
   $('health-network').textContent = h.paused?'代理转发已暂停':!running?states[p.state]:
     p.usingCachedRegion?'代理可用 · 地区使用缓存':h.previousRegion?'出口地区与上次不同':'代理保护中'
   const network = '连接检查 '+localTime(h.checkedAt)+' · 地区核对 '+localTime(h.regionAt)
-  $('health-message').textContent = h.reason || (!running?p.problem||'启动后自动核验，重新体检可检查浏览器的请求语言。':
+  $('health-message').textContent = h.reason || (!running?p.engine?.problem||p.problem||'启动后自动核验，重新体检可检查浏览器的请求语言。':
     (h.previousRegion?'上次 '+h.previousRegion+'。':'')+network)
   const rows = report?.rows || []
   const passed = rows.filter(r=>r.state==='pass').length
@@ -487,6 +492,9 @@ function drawFingerprint(p) {
     const field = (key,value) => $('fp-values').append(el('dt','',key),el('dd','',value))
     if (details) field('环境名称',p.name)
     field('指纹编号',fp.id.slice(0,8))
+    field('浏览器内核',p.engine?.title || '跟随管理器默认')
+    if(p.engine?.protocolVersion) field('调试协议','CDP '+p.engine.protocolVersion)
+    if(p.engine?.adjustments?.length) field('兼容调整',p.engine.adjustments.join('，'))
     field('启动窗口',fp.width+' × '+fp.height+' px')
     field('网页配色',fp.scheme==='dark'?'深色':'浅色')
     field('地区模式',presetTitle(p.options?.preset))
