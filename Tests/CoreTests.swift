@@ -240,6 +240,7 @@ struct CoreTests {
         print("PASS fingerprint generation migration persistence invalidation region language cache")
         try await upgrades(root.appendingPathComponent("upgrade"))
         try await testEngines(root.appendingPathComponent("engines"))
+        try await testWindowManagement(root:root.appendingPathComponent("window-test"),vault:FakeVault())
     }
     @MainActor
     static func testEngines(_ root:URL) async throws {
@@ -381,6 +382,7 @@ struct CoreTests {
         try catalog.restore(ProfileBackup.unpack(archive,into:root,password:password))
         require(catalog.items.count==4 && Array(catalog.items.prefix(2))==unchanged,"restore.non.destructive")
         let restored=catalog.items[2]
+        require(Set(catalog.items.map(\.number)).count == 4 && restored.number != unchanged[0].number,"restore.serial")
         let copy=catalog.profile(restored.id)
         require(restored.fingerprint?.id != unchanged.first?.fingerprint?.id && restored.options == custom,"restore.settings")
         require(try EnginePolicy.floor(restored,folder:copy)?.string=="125.0.1.3" && restored.lastEngine=="testing@125.0.1.2","engine.restore")
@@ -390,6 +392,7 @@ struct CoreTests {
         let other = try Catalog(directory:root.appendingPathComponent("other"),vault:FakeVault())
         try other.restore(ProfileBackup.unpack(archive,into:other.directory,password:password))
         require(other.items[0].fingerprint == unchanged.first?.fingerprint, "migration.id")
+        require(other.items[0].number == unchanged.first?.number,"migration.serial")
         try Isolation.prepare(other.profile(other.items[0].id))
         require(try Isolation.configured(other.profile(other.items[0].id)),"migration.downloads")
         print("PASS backup encrypted large.file wrong.password tamper truncation traversal restore copies migration")

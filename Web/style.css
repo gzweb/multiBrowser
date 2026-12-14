@@ -201,6 +201,34 @@ textarea{height:125px;resize:vertical;padding:10px;font:12px/1.65 ui-monospace,m
 .usage-box td:last-child,.usage-box th:last-child{padding-right:12px}
 #usage-summary{font-weight:550}
 #utility:has(#engine-tool:not([hidden])){width:680px}
+#windows{color:var(--blue);border-color:#d4e1fa;background:#f3f7ff}
+#windows:hover{background:#e7efff}
+td.number{font-weight:650;overflow-wrap:anywhere}
+#color-line{margin-bottom:13px}
+#utility:has(#window-tool:not([hidden])){width:680px}
+#layout-choices{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:13px 0}
+.win-tile{justify-content:flex-start;gap:10px;height:52px;padding:0 14px;color:#475b79}
+.win-tile svg{width:25px;height:25px;stroke-width:1.45}
+.win-tile[aria-pressed=true]{color:#1c56c6;background:#edf4ff;border-color:#6093f5;box-shadow:inset 0 0 0 1px #6093f5}
+.win-fields,.window-actions,.win-row,.window-toggles label,.keys-grid label{display:flex;align-items:center;gap:8px;font-size:13px}
+.win-fields label{min-width:0;flex:1}
+.win-fields label:first-child{flex:2}
+.win-fields select,.win-fields input{width:100%;min-width:0;margin-top:5px;height:33px;font-size:13px}
+.window-actions{margin-top:16px}
+.window-actions button{height:33px}
+#window-rows{margin-top:15px;max-height:210px;overflow:auto;border:1px solid var(--line);border-radius:9px}
+#window-rows>p{padding:13px 14px;margin:0}
+.win-row{height:44px;padding:0 10px;gap:15px}
+.win-row+.win-row{border-top:1px solid var(--line)}
+.win-row strong{padding:2px 7px;font-size:12px;border-radius:5px;color:white;font-variant-numeric:tabular-nums}
+.win-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.win-slot{color:var(--muted)}
+.window-toggles,.keys-grid{display:grid;grid-template-columns:1fr 1fr;gap:13px 24px;margin:18px 0}
+.window-memory{border-top:1px solid var(--line);padding-top:10px;margin-top:18px}
+.keys-grid{gap:8px 28px}
+.keys-grid label{justify-content:space-between}
+.keys-grid select{width:78px;min-width:0;height:30px;font-size:12px}
+#win-conflicts{font-size:12px}
 #engine-download{margin-top:15px;padding:10px 13px;border-radius:9px;background:#eef4ff}
 #engine-progress{display:block;margin-top:6px;width:100%;accent-color:var(--blue)}
 #utility.working #engine-cancel{pointer-events:auto;opacity:1}

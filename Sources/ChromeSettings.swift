@@ -24,6 +24,9 @@ final class ChromeSettings {
     private var earlyResults: [String: Result<String, Error>]? = [:]
     private var closed = false
     private var sessions = Set<String>()
+    private var pageTargets: [String:String] = [:]
+    private var inspectionTarget: String?
+    private var mainWindow: Int?
     #if CHROME_TEST
     private var probeStage = "none"
     #endif
@@ -94,6 +97,7 @@ final class ChromeSettings {
         let (id, session) = try await createPage(["newWindow": true, "width": fingerprint.width, "height": fingerprint.height])
         let window = try await send("Browser.getWindowForTarget", ["targetId": id], optionalWindow:true)
         if let windowID = window["windowId"] as? Int {
+            mainWindow = windowID
             let bounds = ["width": fingerprint.width, "height": fingerprint.height]
             try await send("Browser.setWindowBounds", ["windowId": windowID, "bounds": bounds], optionalWindow:true)
         }
@@ -164,6 +168,7 @@ final class ChromeSettings {
         guard !closed else { return }
         closed = true
         sessions.removeAll()
+        pageTargets.removeAll()
         finishStart(.failure(Self.failure))
         for request in pending.values { request.resume(throwing: Self.failure) }
         pending.removeAll()
@@ -248,9 +253,11 @@ final class ChromeSettings {
                 let info = params["targetInfo"] as? [String: Any]
                 let target = info?["targetId"] as? String ?? ""
                 sessions.insert(session)
+                if info?["type"] as? String == "page", !target.isEmpty { pageTargets[session] = target }
                 Task { await apply(session, target: target) }
             case "Target.detachedFromTarget":
                 sessions.remove(session)
+                pageTargets[session] = nil
             default: break
             }
         }
@@ -283,6 +290,82 @@ final class ChromeSettings {
     }
 }
 
+extension ChromeSettings: WindowEndpoint {
+    func setDock(number: String, image: Data?) async -> Bool {
+        var args: [String:Any] = ["badgeLabel":number]
+        if let image = image { args["image"] = image.base64EncodedString() }
+        if (try? await send("Browser.setDockTile",args)) != nil { return true }
+        if image != nil, (try? await send("Browser.setDockTile",["badgeLabel":number])) != nil { return true }
+        return false
+    }
+
+    private func snapshot(_ result: [String:Any], id: Int) -> WindowSnapshot? {
+        guard let values = result["bounds"] as? [String:Any],
+              let left = values["left"] as? Int, let top = values["top"] as? Int,
+              let width = values["width"] as? Int, let height = values["height"] as? Int else { return nil }
+        let frame = WindowBox(left:left,top:top,width:width,height:height)
+        guard frame.valid else { return nil }
+        return WindowSnapshot(id:id,frame:frame,state:values["windowState"] as? String ?? "normal")
+    }
+
+    func primaryBounds() async -> WindowSnapshot? {
+        if let id = mainWindow, let frame = try? await bounds(id) { return frame }
+        return await windowList().first
+    }
+
+    /// Only page target identifiers are retained. Multiple tabs in one window
+    /// must not consume multiple positions, and internal inspection pages are excluded.
+    func windowList() async -> [WindowSnapshot] {
+        var windows = [Int:WindowSnapshot]()
+        let targets = Set(pageTargets.values.filter { $0 != inspectionTarget })
+        for target in targets {
+            guard let result = try? await send("Browser.getWindowForTarget",["targetId":target]),
+                  let id = result["windowId"] as? Int, let value = snapshot(result,id:id) else { continue }
+            windows[id] = value
+        }
+        if let id = mainWindow, windows[id] == nil, let frame = try? await bounds(id) { windows[id] = frame }
+        if mainWindow.flatMap({ windows[$0] }) == nil { mainWindow = windows.keys.min() }
+        return windows.values.sorted { a,b in
+            if a.id == mainWindow { return true }
+            if b.id == mainWindow { return false }
+            return a.id < b.id
+        }
+    }
+
+    private func bounds(_ id: Int) async throws -> WindowSnapshot {
+        let result = try await send("Browser.getWindowBounds",["windowId":id])
+        guard let window = snapshot(result,id:id) else { throw Notice("无法获取窗口位置。") }
+        return window
+    }
+    func setState(_ id: Int, _ state: String) async throws {
+        let current = try await bounds(id)
+        if current.state == state { return }
+        if current.state != "normal" && state != "normal" { try await setState(id,"normal") }
+        try await send("Browser.setWindowBounds",["windowId":id,"bounds":["windowState":state]])
+        for _ in 0..<30 {
+            if try await bounds(id).state == state { return }
+            try await Task.sleep(nanoseconds:60_000_000)
+        }
+        throw Notice("窗口状态切换未完成，请先退出全屏或稍后重试。")
+    }
+
+    func move(_ id: Int, to frame: WindowBox) async throws -> WindowSnapshot {
+        guard frame.valid else { throw Notice("布局尺寸不可用。") }
+        try await setState(id,"normal")
+        try await send("Browser.setWindowBounds",["windowId":id,"bounds":frame.bounds])
+        try await Task.sleep(nanoseconds:65_000_000)
+        return try await bounds(id)
+    }
+
+    func reopen(_ page: URL) async throws {
+        guard pageTargets.isEmpty, !closed, ready == nil else { throw Notice("请稍后重试打开窗口。") }
+        let (target,session) = try await createPage(["newWindow":true,"width":fingerprint.width,"height":fingerprint.height])
+        let window = try await send("Browser.getWindowForTarget",["targetId":target])
+        mainWindow = window["windowId"] as? Int
+        try await navigate(page,session)
+    }
+}
+
 extension ChromeSettings {
     /// The only non-blank origin used for measurement is our own loopback page.
     func inspect(location: Bool) async throws -> BrowserReading {
@@ -297,6 +380,8 @@ extension ChromeSettings {
         probeStage = "create"
         #endif
         let (id, session) = try await createPage(["background": !location])
+        inspectionTarget = id
+        defer { inspectionTarget = nil }
         do {
             #if CHROME_TEST
             if location, let port = url.port {

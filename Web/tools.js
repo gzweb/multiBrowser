@@ -148,6 +148,9 @@ function openTool(next,title) {
   $('resource-tool').hidden=next!=='resources'
   $('backup-tool').hidden=next!=='backups'
   $('engine-tool').hidden=next!=='engines'
+  $('window-tool').hidden=$('window-save').hidden=next!=='windows'
+  $('window-tool').hidden=next!=='windows'
+  $('window-save').hidden=next!=='windows'
   $('utility-save').hidden=$('setup-tool').hidden
   $('remove-template').hidden=true
   message()

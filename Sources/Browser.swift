@@ -3,6 +3,9 @@ import AppKit
 
 struct Summary: Encodable {
     let id: UUID
+    let number: Int
+    let color: String
+    let tagColor: Int?
     let name, group, host: String
     let port: Int
     let kind: Route
@@ -77,7 +80,7 @@ enum Browser {
         h1{font-size:34px;margin:18px 0;max-width:80vw;overflow-wrap:anywhere}
         b{color:#087d70}p{color:#627086}kbd{font:500 14px -apple-system;padding:4px 8px;
         border:1px solid #d4dee5;background:white;border-radius:5px;margin:6px}</style>
-        <main><b>MultiBrowser &nbsp; / &nbsp; \(mode)</b><h1>\(name)</h1>
+        <main><b style="color:\(item.color)">MultiBrowser &nbsp; / &nbsp; \(mode)</b><h1><span style="color:\(item.color)">#\(item.numberText)</span> \(name)</h1>
         <p>当前浏览器环境 &nbsp; · &nbsp; 按<kbd>⌘ L</kbd>输入网址</p></main></html>
         """
         try Data(html.utf8).write(to: directory.appendingPathComponent("Start.html"), options: .atomic)
@@ -100,10 +103,13 @@ final class Controller {
         var port: UInt16?
         var closeAttempt = 0
         var engine: EngineBuild?
+        var slot = 0
     }
 
     let catalog: Catalog
     let engines: EngineLibrary
+    let windows: WindowManager
+    var windowEvents: (() -> Void)?
     private var sessions = [UUID: Session]()
     private var problems = [UUID: String]()
     private var testing = Set<UUID>()
@@ -139,6 +145,7 @@ final class Controller {
         self.catalog = catalog
         self.testExecutable = chrome
         self.engines = EngineLibrary(root:catalog.directory)
+        self.windows = WindowManager(directory:catalog.directory)
         self.detect = detect
         self.launchOptions = options
         self.lookup = lookup
@@ -178,7 +185,8 @@ final class Controller {
                 engine = EngineState(key:active.key,title:active.title,protocolVersion:s?.settings?.protocolVersion,
                                      adjustments:s?.settings?.adjustments ?? [])
             } else if testExecutable != nil { engine = EngineState(title:"测试内核") }
-            return Summary(id: item.id, name: item.name, group: item.group, host: item.host, port: item.port,
+            return Summary(id:item.id, number:item.number,color:item.color,tagColor:item.tagColor,
+                           name: item.name, group: item.group, host: item.host, port: item.port,
                            kind: item.kind, auth: item.credentialID != nil, state: s?.phase ?? "idle",
                            livePort: s?.port, problem: problems[item.id], busy: testing.contains(item.id) || reserved.contains(item.id),
                            node: item.node, fingerprint: item.fingerprint, region: item.region,
@@ -298,6 +306,7 @@ final class Controller {
         try requireIdle(id)
         try Isolation.validate(catalog.profile(id))
         try catalog.delete(id)
+        windows.forget(id)
         problems[id] = nil
     }
 
@@ -337,6 +346,7 @@ final class Controller {
 
     private func discard(_ id: UUID, _ session: Session) {
         guard sessions[id] === session else { return }
+        windows.detach(id)
         session.monitor?.cancel()
         session.settings?.stop()
         session.relay?.stop()
@@ -428,6 +438,10 @@ final class Controller {
             do {
                 reading = try await settings.start(page: startPage(folder))
                 if let build = s.engine { try catalog.noteEngine(id,key:build.key) }
+                if sessions[id] === s, s.phase == "starting",
+                   !arguments.contains(where: { $0.hasPrefix("--headless") }) {
+                    await windows.attach(row,settings,application:s.engine?.bundle)
+                }
             }
             catch {
                 if process.isRunning && s.phase == "starting" { process.terminate() }
@@ -473,6 +487,8 @@ final class Controller {
         let reservations = rows.map { row -> (Environment, Session) in
             let session = Session()
             session.engine = plans[row.id]
+            let taken = Set(sessions.values.map(\.slot))
+            session.slot = (1...Browser.maxCount).first { !taken.contains($0) } ?? 0
             sessions[row.id] = session
             problems[row.id] = nil
             return (row, session)
@@ -516,13 +532,20 @@ final class Controller {
         for launch in launches {
             if let failure = await launch.value { failures.append(failure) }
         }
+        if windows.options.autoArrange, rows.count > 1, !exiting {
+            _ = try? await windowAction(.arrange,ids:rows.map(\.id))
+        }
         if let first = failures.first {
             throw Notice(rows.count == 1 ? first : "\(failures.count) 个环境启动失败，请查看列表中的提示。")
         }
     }
 
-    func focus(_ id: UUID) throws {
-        guard let p = sessions[id]?.process, p.isRunning,
+    func focus(_ id: UUID) async throws {
+        guard sessions[id]?.phase == "running", let p = sessions[id]?.process, p.isRunning else {
+            throw Notice("该环境未运行。")
+        }
+        try await windows.focus(id,startPage:startPage(catalog.profile(id)))
+        guard sessions[id]?.process === p, p.isRunning,
               let app = NSRunningApplication(processIdentifier: p.processIdentifier),
               app.activate(options: [.activateIgnoringOtherApps]) else {
             throw Notice("Chrome 窗口暂不可用。")
@@ -541,6 +564,7 @@ final class Controller {
             return
         }
         Task { @MainActor [weak s, weak self] in
+            await self?.windows.capture(id)
             // Address this exact instance. macOS can associate a shell-launched
             // browser with a different application record.
             await settings.requestClose()
@@ -562,6 +586,37 @@ final class Controller {
         exiting = true
         stop(Array(sessions.keys))
         if sessions.isEmpty { whenIdle?() }
+    }
+}
+
+extension Controller {
+    func windowItems() -> [WindowItem] {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        return catalog.items.compactMap { row -> WindowItem? in
+            guard let s = sessions[row.id] else { return nil }
+            let pid = s.process?.isRunning == true ? s.process?.processIdentifier : nil
+            return WindowItem(id:row.id,number:row.number,slot:s.slot,name:row.name,color:row.color,phase:s.phase,
+                paused:s.health.paused,warning:problems[row.id] != nil || s.usingCachedRegion || s.health.previousRegion != nil,
+                active:pid != nil && pid == front,dockMarked:windows.marked(row.id),pid:pid)
+        }.sorted { $0.slot < $1.slot }
+    }
+    func windowStatus() -> WindowStatus {
+        WindowStatus(options:windows.options,items:windowItems(),screens:WindowScreens.desktop().areas,
+                     canUndo:windows.canUndo,conflicts:windows.conflicts,notice:windows.notice)
+    }
+    func windowAction(_ action: WindowCommand, ids: [UUID]? = nil, plan: TilePlan? = nil) async throws -> String {
+        let running = windowItems().filter { $0.phase == "running" }.map(\.id)
+        let requested = ids?.filter { running.contains($0) } ?? running
+        let result = try await windows.perform(action,ids:requested,plan:plan)
+        if [.arrange,.restore,.undo].contains(action) {
+            // Bring the selected group in front of the manager, main window last.
+            for id in requested.reversed() {
+                guard let process = sessions[id]?.process, process.isRunning else { continue }
+                NSRunningApplication(processIdentifier:process.processIdentifier)?
+                    .activate(options:[.activateAllWindows,.activateIgnoringOtherApps])
+            }
+        }
+        return result
     }
 }
 

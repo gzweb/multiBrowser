@@ -15,6 +15,9 @@ private struct Action: Decodable {
     var group: String?
     var days: Int?
     var engineKey: String?
+    var windowOptions: WindowOptions?
+    var layout: TilePlan?
+    var command: WindowCommand?
 }
 
 @MainActor
@@ -39,7 +42,8 @@ final class Interface: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDe
         view = page
         page.navigationDelegate = self
         page.allowsBackForwardNavigationGestures = false
-        controller.changed = { [weak page] in
+        controller.changed = { [weak page,weak controller] in
+            controller?.windowEvents?()
             page?.evaluateJavaScript("window.refreshSoon?.()")
         }
         page.loadFileURL(source, allowingReadAccessTo: source.deletingLastPathComponent())
@@ -70,6 +74,16 @@ final class Interface: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDe
                     replyHandler(String(decoding:try JSONEncoder().encode(value),as:UTF8.self),nil)
                 }
                 switch req.action {
+                case "windowStatus": try reply(controller.windowStatus()); return
+                case "saveWindows":
+                    guard let value = req.windowOptions else { throw Notice("请检查窗口设置。") }
+                    try controller.windows.update(value)
+                    try reply(controller.windowStatus())
+                    return
+                case "windowAction":
+                    guard let command = req.command else { throw Notice("请选择窗口操作。") }
+                    try reply(await controller.windowAction(command,ids:req.ids,plan:req.layout))
+                    return
                 case "engineProgress": try reply(controller.engines.progress); return
                 case "engineCancel": controller.engines.cancelDownload(); try reply(true); return
                 case "engineAudit": try reply(await controller.inspectEngines()); return
@@ -159,10 +173,21 @@ final class Interface: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDe
         case "inspectFingerprint":
             guard let id = req.id else { throw Notice("请选择要体检的环境。") }
             try await controller.inspectFingerprint(id, location: req.location == true, resume: req.resume == true)
-        case "stop": controller.stop(req.ids ?? [])
+        case "stop":
+            let selected = Set(req.ids ?? [])
+            let running = controller.windowItems().filter { selected.contains($0.id) && $0.phase != "stopping" }
+            if running.count > 1, let window = view?.window {
+                let alert = NSAlert()
+                alert.messageText = "关闭选中的 \(running.count) 个环境？"
+                alert.informativeText = "请先保存未提交的网页内容。若只需收起窗口，可在「窗口管理」中选择最小化。"
+                alert.addButton(withTitle:"取消")
+                alert.addButton(withTitle:"关闭选中")
+                guard await alert.beginSheetModal(for:window) == .alertSecondButtonReturn else { return }
+            }
+            controller.stop(running.map(\.id))
         case "delete", "focus", "check":
             guard let id = req.id else { throw Notice("请选择环境。") }
-            if req.action == "focus" { try controller.focus(id) }
+            if req.action == "focus" { try await controller.focus(id) }
             else if req.action == "check" { try await controller.test(id) }
             else { try controller.delete(id) }
         default: throw Notice("不支持的操作。")
@@ -176,6 +201,7 @@ final class Interface: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDe
 final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var window: NSWindow!
     var interface: Interface?
+    var windowPanel: WindowPanel?
 
     static func main() {
         let app = NSApplication.shared
@@ -209,6 +235,7 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
             window.isReleasedWhenClosed = false
             window.delegate = self
             window.contentView = ui.makeView()
+            windowPanel = WindowPanel(controller:ui.controller,manager:window)
             window.center()
             window.setFrameAutosaveName("MultiBrowserWindow")
             installMenu()
@@ -243,10 +270,14 @@ final class Application: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         let windows = submenu("窗口")
         windows.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle:"窗口管理…",action:#selector(openWindowManager),keyEquivalent:"j").target = self
+        windows.addItem(withTitle:"显示或隐藏悬浮栏",action:#selector(togglePanel),keyEquivalent:"").target = self
         windows.addItem(withTitle: "关闭", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         NSApp.windowsMenu = windows
         NSApp.mainMenu = bar
     }
+    @objc private func openWindowManager() { windowPanel?.openManager(showSettings:true) }
+    @objc private func togglePanel() { windowPanel?.toggle() }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         NSApp.terminate(sender)
         return false

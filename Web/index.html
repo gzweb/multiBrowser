@@ -9,6 +9,7 @@
 <script defer src="app.js"></script>
 <script defer src="tools.js"></script>
 <script defer src="engines.js"></script>
+<script defer src="windows.js"></script>
 </head>
 <body>
 <aside>
@@ -32,6 +33,7 @@
 <main>
   <header class="head">
     <div class="titleline"><h1 id="title">全部环境</h1><span id="total">0</span></div>
+    <button id="windows" title="排列窗口、显示悬浮栏与设置快捷键（⌘ J）"><i data-ico="grid"></i>窗口管理</button>
     <button id="audit" title="在本机检查独立进程和数据目录，无需联网"><i data-ico="shield"></i>隔离自检</button>
     <button id="bulk"><i data-ico="import"></i>批量导入</button>
     <button class="primary" id="new"><i data-ico="plus"></i>新建环境</button>
@@ -127,6 +129,7 @@
       <p class="hint">指定 Clash 节点时，在第八列填完整节点名，主机、端口和认证留空。导入后请清理剪贴板。</p>
     </section>
     <section id="protection-options" hidden>
+      <label class="settings-line" id="color-line"><strong>窗口标记</strong><select id="tag-color" aria-label="窗口标记颜色"></select></label>
       <div class="settings-line"><strong>环境设置</strong><select id="form-template" aria-label="应用环境模板"></select></div>
       <div id="editor-options"></div>
       <label class="inline"><input type="checkbox" id="strict-proxy"> 严格代理保护</label>
@@ -173,6 +176,9 @@
       <p class="hint">仅在本机检查目录、启动参数和进程锁。启动参数已设置为关闭 Chrome 同步。系统剪贴板、手动选择的文件和设备特征仍可能共享。此检查无法判断网站是否会关联账号。</p>
     </section>
     <section id="manual" hidden>
+      <h3>窗口管理</h3>
+      <p>每个环境都有固定编号和颜色。点上方「窗口管理」可以排列全部或选中的运行窗口，支持跨屏分布、最小化、恢复与撤销排列。临时排列不会改变指纹配置。「记住当前」可保存各环境的主窗口位置与尺寸。</p>
+      <p>悬浮栏可拖动、折叠和置顶。数字快捷键对应正在运行的槽位，固定编号不会随关窗改变。默认 ⌥ 1–9 切换，⌥ 0 返回管理器，⌥ G 排列，⌥ M 最小化，⌥ R 恢复。仅在有环境运行时注册，可改键或关闭。</p>
       <h3>内核管理与兼容性</h3>
       <p>在「内核管理」中检测系统内核、保存当前版本的副本或从官方目录安装测试版。选择完整版本号即可锁定内核。跟随系统 Chrome 会使用系统更新后的版本。建议先保存副本，再锁定系统版本。</p>
       <p>创建、编辑、套用模板和批量设置均可指定内核。「资料兼容性」检查已有资料是否能由所选版本打开。缺少版本或存在降级风险时不会启动。切换主版本或内核系列之前请先备份。</p>
@@ -209,6 +215,52 @@
   <div class="utility-wrap">
     <header class="modal-head"><h2 id="utility-title"></h2><button id="utility-x" class="icon" aria-label="关闭"><i data-ico="close"></i></button></header>
     <div class="modal-content">
+      <section id="window-tool" hidden>
+        <div id="window-tabs" class="segments">
+          <button data-win="layout">窗口排列</button><button data-win="appearance">悬浮栏与记忆</button><button data-win="keys">快捷键</button>
+        </div>
+        <div id="window-layout">
+          <div class="settings-line"><strong id="window-total">运行窗口</strong><select id="win-scope" aria-label="窗口操作范围"></select></div>
+          <div id="layout-choices" role="group" aria-label="排列方式"></div>
+          <div class="win-fields">
+            <label>显示器<select id="win-screen"></select></label>
+            <label>间距（点）<input type="number" id="win-gap" min="0" max="40"></label>
+            <label id="win-main-wrap" hidden>主窗口<select id="win-main"></select></label>
+            <label id="win-columns-wrap" hidden>列数<input id="win-columns" type="number" min="1" max="10"></label>
+            <label id="win-rows-wrap" hidden>行数<input id="win-rows" type="number" min="1" max="10"></label>
+          </div>
+          <div class="window-actions">
+            <button id="win-arrange" class="primary">立即排列</button><button id="win-undo">撤销排列</button>
+            <button id="win-minimize">最小化</button><button id="win-restore">恢复窗口</button>
+          </div>
+          <p class="hint">按窗口分格，超出容量会增加行数。窗口过小时 Chrome 可能限制尺寸。切换布局不改指纹，撤销可返回排列前。</p>
+          <div id="window-rows"></div>
+        </div>
+        <div id="window-appearance" hidden>
+          <div class="window-toggles">
+            <label><input type="checkbox" id="win-floatingBar">显示悬浮切换栏</label>
+            <label><input type="checkbox" id="win-pinned">悬浮栏置顶</label>
+            <label><input type="checkbox" id="win-collapsed">折叠悬浮栏</label>
+            <label><input type="checkbox" id="win-badges">窗口顶部显示编号与名称</label>
+            <label><input type="checkbox" id="win-dock">显示独立 Dock 标记</label>
+            <label><input type="checkbox" id="win-autoArrange">批量启动后按上次布局排列</label>
+          </div>
+          <p class="hint">有环境打开时自动显示悬浮栏，拖动标题可移动。窗口标记不拦截点击，分享屏幕时可关闭。Dock 标记取决于内核支持。</p>
+          <div class="settings-line window-memory"><label class="inline"><input type="checkbox" id="win-remember">重新打开时恢复主窗口位置与尺寸</label></div>
+          <p id="win-memory-note" class="hint"></p>
+          <div class="window-actions"><button id="win-save-position">记住当前</button><button id="win-reset">居中并恢复指纹尺寸</button></div>
+        </div>
+        <div id="window-keys" hidden>
+          <div class="settings-line">
+            <label class="inline"><input id="win-shortcuts" type="checkbox">启用全局快捷键</label>
+            <select id="win-modifier" aria-label="快捷键组合"><option value="option">⌥ Option</option><option value="controlOption">⌃ ⌥ Control + Option</option><option value="optionCommand">⌥ ⌘ Option + Command</option><option value="controlShift">⌃ ⇧ Control + Shift</option><option value="controlCommand">⌃ ⌘ Control + Command</option></select>
+          </div>
+          <p class="hint">快捷键仅在有环境运行时生效。槽位按启动顺序分配，关闭一个环境不会移动其他槽位。第 10 个槽位可从悬浮栏切换。</p>
+          <div class="keys-grid" id="win-key-options"></div>
+          <button class="link" id="win-default-keys">重置为默认快捷键</button>
+          <p id="win-conflicts" class="engine-error" role="alert"></p>
+        </div>
+      </section>
       <section id="engine-tool" hidden>
         <div class="segments" id="engine-tabs">
           <button data-panel="installed">本机内核</button><button data-panel="online">官方版本</button><button data-panel="compat">资料兼容性</button>
@@ -278,7 +330,7 @@
       </div>
       <p hidden id="utility-message" role="status"></p>
     </div>
-    <footer class="modal-foot"><button id="remove-template" hidden>删除模板</button><div class="spacer"></div><button id="utility-close">关闭</button><button id="utility-save" class="primary" hidden>保存</button></footer>
+    <footer class="modal-foot"><button id="remove-template" hidden>删除模板</button><div class="spacer"></div><button id="utility-close">关闭</button><button id="window-save" class="primary" hidden>保存窗口设置</button><button id="utility-save" class="primary" hidden>保存</button></footer>
   </div>
 </dialog>
 <div role="status" id="toast" hidden></div>

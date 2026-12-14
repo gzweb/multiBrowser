@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Network
 import SQLite3
 
@@ -219,8 +220,10 @@ struct ChromeTests {
             return
         }
         guard Browser.executable() != nil else {throw Notice("no.chrome")}
-        let window = CommandLine.arguments.contains("--window")
-        let count = window ? 1 : CommandLine.arguments.contains("--small") ? 4 :
+        let pair = CommandLine.arguments.contains("--window-pair")
+        let window = pair || CommandLine.arguments.contains("--window")
+        if window { NSApplication.shared.setActivationPolicy(.accessory) }
+        let count = pair ? 2 : window ? 1 : CommandLine.arguments.contains("--small") ? 4 :
             (ProcessInfo.processInfo.physicalMemory >= 12*1024*1024*1024 ? 10 : 4)
         let root = URL(fileURLWithPath:"work",isDirectory:true).appendingPathComponent(UUID().uuidString)
         let catalog = try Catalog(directory:root,vault:FakeVault())
@@ -374,8 +377,34 @@ struct ChromeTests {
                 }
                 let check = app.inspectIsolation().filter{current.contains($0.id)}
                 if window {
-                    try app.focus(current[0])
-                    print("CHECK window.focus ok")
+                    let initial = await app.windows.testWindows(current[0])
+                    guard !initial.isEmpty else {throw Notice("window.missing")}
+                    print("CHECK window.dock=\(app.windows.marked(current[0]) == true) windows=\(initial.count)")
+                    _ = try await app.windowAction(.arrange,plan:TilePlan(style:.two))
+                    let tiled = await app.windows.testWindows(current[0])
+                    guard app.windows.canUndo, let frame=tiled.first, !frame.frame.near(initial[0].frame) else { throw Notice("window.arrange") }
+                    if pair, let other = await app.windows.testWindows(current[1]).first {
+                        guard other.frame.left != frame.frame.left || other.frame.top != frame.frame.top else { throw Notice("window.pair") }
+                    }
+                    _ = try await app.windowAction(.minimize)
+                    let mini = await app.windows.testWindows(current[0])
+                    guard !mini.isEmpty,mini.allSatisfy({ $0.state == "minimized" }) else { throw Notice("window.minimize") }
+                    try await app.focus(current[0])
+                    guard await app.windows.testWindows(current[0]).contains(where: { $0.state == "normal" }) else {throw Notice("window.focus")}
+                    _ = try await app.windowAction(.restore)
+                    if pair && round == 1 {
+                        var preferences = app.windows.options
+                        preferences.shortcuts = false
+                        try app.windows.update(preferences)
+                        let manager = NSWindow(contentRect:.zero,styleMask:.borderless,backing:.buffered,defer:false)
+                        let panel = WindowPanel(controller:app,manager:manager)
+                        try await Task.sleep(nanoseconds:500_000_000)
+                        try panel.verifyPanel()
+                        print("PASS window panel title.tags drag.hit toggle pin")
+                    }
+                    _ = try await app.windowAction(.undo)
+                    guard !app.windows.canUndo, catalog.items.prefix(count).map(\.fingerprint) == fingerprints else { throw Notice("window.undo") }
+                    print("PASS window layout minimize focus restore undo")
                 }
                 let verified = check.filter{$0.state=="live"}.count
                 let caches=Set(current.map{Isolation.cache(catalog.profile($0))})

@@ -17,9 +17,9 @@ bash build.sh tests
 
 | 测试程序 | 检查内容 |
 | --- | --- |
-| core-tests | 100 个环境、并发上限、异常回滚、隔离目录、代理暂停与恢复、权限模板、内核锁定和资料版本、备份恢复与篡改检测 |
+| core-tests | 100 个环境、并发上限、异常回滚、隔离目录、代理暂停与恢复、权限模板、内核锁定和资料版本、备份恢复与篡改检测、八种窗口布局、多屏模拟、位置记忆和撤销 |
 | network-tests | 回环模拟服务、HTTP CONNECT、SOCKS5、认证错误、10 路并发、转发中断、地区解析 |
-| ui-tests | 原生 WebKit 界面、批量创建与导入、筛选、节点分配、内核面板、模板、备份、资源监控、紧凑窗口布局 |
+| ui-tests | 原生 WebKit 界面、批量创建与导入、筛选、节点分配、内核面板、模板、备份、资源监控、窗口管理、快捷键冲突和紧凑窗口布局 |
 
 这些测试使用临时环境和模拟凭据。网络测试需要本机回环端口。出现 `listen` 时请检查本机是否允许测试进程创建监听器。界面测试需要可用的 WindowServer。
 
@@ -29,11 +29,13 @@ bash build.sh tests
 bash build.sh chrome-test
 ./work/chrome-tests --stress
 ./work/chrome-tests --window
+./work/chrome-tests --window-pair
 ./work/chrome-tests --engines
 ```
 
 - `--stress` 使用本机模拟网站和代理。检查 Cookie、LocalStorage、SessionStorage、IndexedDB、关闭与重开、弹窗、语言与时区、定位、代理中断与恢复，另对每个运行环境执行后台体检。内存达到 12 GiB 时默认并发 10 个，否则为 4 个。可用 `--small` 限制为 4 个。
 - `--window` 会短暂打开一个真实窗口，验证窗口切换及两轮浏览流程。测试专用的后台调度参数不会进入正式应用。
+- `--window-pair` 会打开两个临时 Chrome 窗口。请预留桌面空间。测试会检查双窗排列、最小化、聚焦恢复、撤销、悬浮栏和快捷键分派。多显示器布局由核心测试使用模拟屏幕验证。
 - `--engines` 在临时目录复制系统 Chrome，核对版本锁定、重新加载和兼容性。请预留足够磁盘空间。测试只给模拟站点授予定位权限，正式版由浏览器询问。
 
 ### 可选联网检查
@@ -62,7 +64,7 @@ bash build.sh bridge
 ```bash
 bash build.sh release
 cd outputs/release
-shasum -a 256 -c MultiBrowser-2.0.0-macOS-universal.zip.sha256
+shasum -a 256 -c MultiBrowser-2.1.0-macOS-universal.zip.sha256
 ```
 
 打包脚本会解压 ZIP，检查应用签名及 arm64、x86_64 两个可执行架构。架构检查无法代替在两类 Mac 上分别实机运行。测试不覆盖真实网站登录、实际第三方代理出口质量或所有 macOS 版本。

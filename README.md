@@ -2,11 +2,15 @@
 
 在一台 Mac 上管理多套 Chrome 浏览环境。比如给中文站、日文站各建一个环境，再留一个旧版 Chrome 做兼容性对照。每个环境使用独立的进程和资料目录，重开时能接着使用自己的书签、扩展和网站数据。
 
-**[下载 v2.0.0 通用版](https://github.com/gzweb/multiBrowser/releases/download/v2.0.0/MultiBrowser-2.0.0-macOS-universal.zip)**　·　[36 秒演示视频](https://github.com/gzweb/multiBrowser/releases/download/v2.0.0/MultiBrowser.mp4)　·　[完整使用指南](docs/guide.md)　·　[版本说明](docs/releases/v2.0.0.md)
+**[下载 v2.1.0 通用版](https://github.com/gzweb/multiBrowser/releases/download/v2.1.0/MultiBrowser-2.1.0-macOS-universal.zip)**　·　[36 秒基础功能演示](https://github.com/gzweb/multiBrowser/releases/download/v2.1.0/MultiBrowser.mp4)　·　[完整使用指南](docs/guide.md)　·　[版本说明](docs/releases/v2.1.0.md)
 
-[![MultiBrowser 环境列表，按项目分组，展示运行状态、内核版本与测试线路](docs/overview.png)](https://github.com/gzweb/multiBrowser/releases/download/v2.0.0/MultiBrowser.mp4)
+[![MultiBrowser 环境列表，按项目分组，展示运行状态、内核版本与测试线路](docs/overview.png)](https://github.com/gzweb/multiBrowser/releases/download/v2.1.0/MultiBrowser.mp4)
 
-*演示使用虚构数据。支持批量创建 100 个环境，最多同时运行 10 个。*
+*截图和视频使用 v2.0 的虚构演示数据。v2.1 的窗口操作见[窗口管理指南](docs/guide.md#窗口管理)。*
+
+## v2.1 窗口管理
+
+按 ⌘J 或点「窗口管理」，可用双窗、宫格、主副窗、级联等八种布局排列窗口。悬浮栏用固定编号和颜色标识环境，点一下就能切换。支持批量创建 100 个环境，最多同时运行 10 个。
 
 ## 安装
 
@@ -14,12 +18,12 @@
 - **浏览器**　建议先安装 Google Chrome 稳定版。也可在「内核管理」中导入或下载受支持的版本。安装包不含 Chrome。
 - **网络**　启动环境需要可用的 Clash Verge、HTTP 或 SOCKS5 代理。应用不提供代理服务。
 
-1. 从 [GitHub Releases](https://github.com/gzweb/multiBrowser/releases/tag/v2.0.0) 下载 `MultiBrowser-2.0.0-macOS-universal.zip` 和同名的 `.sha256` 文件。页面中的 Source code 是源码。
+1. 从 [GitHub Releases](https://github.com/gzweb/multiBrowser/releases/tag/v2.1.0) 下载 `MultiBrowser-2.1.0-macOS-universal.zip` 和同名的 `.sha256` 文件。页面中的 Source code 是源码。
 2. 在两个文件所在的文件夹打开终端，运行下面的命令。结果应显示 `OK`，校验失败时请重新下载。
 3. 解压 ZIP，把 `MultiBrowser.app` 拖到「应用程序」并打开。升级前请在旧版中备份重要环境、保存网页内容并完全退出旧版。
 
 ```bash
-shasum -a 256 -c MultiBrowser-2.0.0-macOS-universal.zip.sha256
+shasum -a 256 -c MultiBrowser-2.1.0-macOS-universal.zip.sha256
 ```
 
 > 这个版本使用本地临时签名，未经 Apple 公证。macOS 可能会阻止首次打开。请先核实来源，参阅 [Apple 的安全打开说明](https://support.apple.com/zh-cn/102445)。也可以按下方步骤从源码构建。校验和只能核对下载文件是否与发布文件一致。
@@ -36,6 +40,7 @@ shasum -a 256 -c MultiBrowser-2.0.0-macOS-universal.zip.sha256
 | 想完成的事 | 从这里开始 |
 | --- | --- |
 | 同时检查多个网站版本 | 把环境放进同一个分组，勾选后点「启动选中」。可用 ⌘F 搜索。 |
+| 平铺、最小化或恢复多个窗口 | 勾选要调整的环境，点「窗口管理」。若未勾选则默认操作全部运行环境。 |
 | 一次创建多套环境 | 用「环境模板」预设地区、窗口和权限，再进「批量导入」。[查看表格格式](docs/guide.md#批量创建和粘贴导入) |
 | 锁定某个 Chrome 版本 | 先在「内核管理」保存副本并检测，再编辑环境选择完整版本号。[了解升级与回退](docs/guide.md#内核管理) |
 | 检查数据是否分开 | 点「隔离自检」核对进程与目录。点「查看指纹」检查网页报告的语言、时区和权限。 |

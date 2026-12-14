@@ -40,6 +40,14 @@ struct Credentials: Codable, Equatable {
 
 struct Environment: Codable, Equatable {
     var id: UUID
+    var serialNumber: Int?
+    var tagColor: Int?
+    static let colors = ["#2861CC","#0A8969","#BC5718","#8243C9","#BF3651",
+                         "#097D97","#9B451B","#4C6B22","#B33180","#4853B7"]
+    var number: Int { serialNumber ?? 0 }
+    var numberText: String { String(format:"%03d",number) }
+    var colorIndex: Int { tagColor ?? max(0, number - 1) % Self.colors.count }
+    var color: String { Self.colors[colorIndex] }
     var name: String
     var group: String
     var kind: Route
@@ -59,6 +67,8 @@ struct Environment: Codable, Equatable {
     var lastEngine: String?
 
     func validate() throws {
+        if let n = serialNumber, !(1...999_999_999).contains(n) { throw Notice("环境序号无效。") }
+        if let c = tagColor, !Self.colors.indices.contains(c) { throw Notice("环境标记颜色无效。") }
         try fingerprint?.validate()
         try region?.validate()
         try record?.validate()
@@ -209,6 +219,7 @@ final class Keychain: Vault {
 
 struct Draft: Decodable {
     var id: UUID?
+    var tagColor: Int?
     var name: String
     var group: String
     var kind: Route
@@ -223,7 +234,8 @@ struct Draft: Decodable {
 
     func resolved(previous: Environment?) throws -> (Environment, Credentials?) {
         let normalizedHost = kind == .clash ? "127.0.0.1" : host.trimmed.lowercased()
-        var next = Environment(id: previous?.id ?? UUID(), name: name.trimmed,
+        var next = Environment(id: previous?.id ?? UUID(), serialNumber: previous?.serialNumber,
+                               tagColor: tagColor == -1 ? nil : (tagColor ?? previous?.tagColor), name: name.trimmed,
                                group: group.trimmed, kind: kind, host: normalizedHost,
                                port: port, credentialID: nil, node: node,
                                fingerprint: previous?.fingerprint ?? .generate(),
@@ -263,6 +275,8 @@ final class Catalog {
     private(set) var items = [Environment]()
     private(set) var templates = [ProfileTemplate]()
     private var templateFile: URL { directory.appendingPathComponent("templates.json") }
+    private var sequenceFile: URL { directory.appendingPathComponent("profile-sequence.json") }
+    private var highestNumber = 0
     private let file: URL
     private let lock: FileHandle
 
@@ -276,6 +290,10 @@ final class Catalog {
         guard fd >= 0 else { throw Notice("无法访问本地数据目录。") }
         lock = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw Notice("MultiBrowser 已在运行。") }
+        if fm.fileExists(atPath:sequenceFile.path) {
+            highestNumber = try JSONDecoder().decode(Int.self,from:Data(contentsOf:sequenceFile))
+            guard (0...999_999_999).contains(highestNumber) else { throw Notice("环境序号记录无效。") }
+        }
         if fm.fileExists(atPath: file.path) {
             let data = try Data(contentsOf: file)
             items = try JSONDecoder().decode([Environment].self, from: data)
@@ -286,7 +304,10 @@ final class Catalog {
                   Set(fingerprints).count == fingerprints.count else {
                 throw Notice("环境数据重复，请检查本地配置。")
             }
-            if fingerprints.count != items.count || items.contains(where: { $0.record == nil }) {
+            let numbers = items.compactMap(\.serialNumber)
+            guard Set(numbers).count == numbers.count else { throw Notice("环境序号重复，请检查配置。") }
+            if fingerprints.count != items.count || items.contains(where: { $0.record == nil || $0.serialNumber == nil }) ||
+                (numbers.max() ?? 0) > highestNumber {
                 for i in items.indices {
                     if items[i].fingerprint == nil { items[i].fingerprint = .generate() }
                     if items[i].record == nil { items[i].record = .make(legacy:true) }
@@ -307,7 +328,20 @@ final class Catalog {
         guard let item = items.first(where: { $0.id == id }) else { throw Notice("该环境已不存在。") }
         return item
     }
-    private func write(_ updated: [Environment]) throws {
+    private func write(_ rows: [Environment]) throws {
+        var updated = rows
+        var high = max(highestNumber, updated.compactMap(\.serialNumber).max() ?? 0)
+        for i in updated.indices where updated[i].serialNumber == nil {
+            guard high < 999_999_999 else { throw Notice("环境编号已用完。") }
+            high += 1
+            updated[i].serialNumber = high
+        }
+        // Reserve first. A failed catalog write can leave gaps but never reuses
+        // the number of a deleted or previously published environment.
+        if high != highestNumber {
+            try ProfileFile.save(high,to:sequenceFile)
+            highestNumber = high
+        }
         try ProfileFile.save(updated, to:file)
         items = updated
     }
@@ -438,7 +472,12 @@ final class Catalog {
     }
 
     func appendRestored(_ rows: [Environment]) throws {
-        let next = items + rows
+        var assigned = Set(items.compactMap(\.serialNumber))
+        let next = items + rows.map { original -> Environment in
+            var row = original
+            if let n = row.serialNumber, !assigned.insert(n).inserted { row.serialNumber = nil }
+            return row
+        }
         guard Set(next.map(\.id)).count == next.count,
               Set(next.map { $0.name.lowercased() }).count == next.count,
               Set(next.compactMap { $0.fingerprint?.id }).count == next.count else {

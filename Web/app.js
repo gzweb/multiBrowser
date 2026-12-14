@@ -129,13 +129,14 @@ function paint() {
   $('warnings').textContent = '没有可用内核。请在左侧「内核管理」中导入或安装。'
   const q = $('query').value.trim().toLowerCase()
   const kind = $('kind').value
-  filtered = all.map((p,i)=>({...p,index:i+1,actual:p.livePort || p.port || store.clash.port})).filter(p =>
+  filtered = all.map((p,i)=>({...p,index:p.number??i+1,actual:p.livePort || p.port || store.clash.port})).filter(p =>
     (current==='all' || current==='active' && active(p) || current==='idle' && !active(p) || current==='g:'+p.group) &&
     (!kind || p.kind===kind) &&
     (!q || [p.name,p.group,p.node||'',types[p.kind],p.host,p.node?'':String(p.actual),number(p.index),p.engine?.title||''].some(s=>s.toLowerCase().includes(q))))
   $('total').textContent = filtered.length
   $('summary').textContent = filtered.length===all.length?'共 '+all.length+' 个环境':'显示 '+filtered.length+' / '+all.length+' 个环境'
   $('rows').replaceChildren(...filtered.map(row))
+  window.updateWindowTool?.()
   if (mode==='fingerprint' && editing && $('sheet').open) {
     drawFingerprint(all.find(p=>p.id===editing.id))
   }
@@ -154,13 +155,18 @@ function row(p) {
   cb.setAttribute('aria-label','选择 '+p.name)
   cb.onchange = () => { if (cb.checked) selected.add(p.id); else selected.delete(p.id); syncSelection() }
   cell().append(cb)
-  cell('number',number(p.index))
+  const serialCell=cell('number',number(p.index))
+  serialCell.style.color=p.color
+  serialCell.title='固定编号 '+number(p.index)
   const identity = el('div','cell'), detail = el('div','details')
   const major=p.engine?.key?.split('@')[1]?.split('.')[0]
   const engineLabel=p.engine?.problem?'内核待处理':major?'内核 '+major:''
   detail.append(el('strong','name',p.name),el('small',p.engine?.problem?'engine-error':'',[p.group||'未分组',engineLabel].filter(Boolean).join(' · ')))
   detail.title = [p.name,p.engine?.title,p.engine?.problem].filter(Boolean).join(' · ')
-  identity.append(el('div','avatar av'+((p.index-1)%5),Array.from(p.name)[0].toUpperCase()),detail)
+  const avatar=el('div','avatar',Array.from(p.name)[0].toUpperCase())
+  avatar.style.backgroundColor=p.color
+  avatar.style.color='white'
+  identity.append(avatar,detail)
   const files=el('button','icon files')
   files.type='button'
   files.title='打开本环境的默认下载目录'
@@ -519,6 +525,8 @@ function openSheet(next,p) {
   $('form').reset()
   $('strict-proxy').checked = !!p?.strictProxy
   prepareEditor(p)
+  $('color-line').hidden=!['new','edit','generate','paste'].includes(next)
+  $('tag-color').value=String(p?.tagColor??-1)
   $('health-error').hidden = true
   $('form-error').hidden = true
   $('form-error').textContent = ''
@@ -651,7 +659,7 @@ $('form').onsubmit = async e => {
       msg='已删除环境'
     } else {
       const options=readOptions('editor')
-      const rows=drafts().map(p=>({...p,strictProxy:$('strict-proxy').checked,options}))
+      const rows=drafts().map(p=>({...p,tagColor:Number($('tag-color').value),strictProxy:$('strict-proxy').checked,options}))
       await invoke('save',{drafts:rows})
       msg=editing?'已保存修改':'已创建 '+rows.length+' 个环境'
     }
