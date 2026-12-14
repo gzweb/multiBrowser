@@ -134,20 +134,23 @@ enum ProfileBackup {
             row.credentialID = nil
             try stream.put(1,JSONEncoder().encode(row))
             if !fm.fileExists(atPath:root.path) { continue }
-            let keys: Set<URLResourceKey> = [.isDirectoryKey,.isSymbolicLinkKey,.isRegularFileKey]
-            var failed = false
-            guard let files = fm.enumerator(at:root,includingPropertiesForKeys:Array(keys),
-                errorHandler:{ _,_ in failed = true; return false }) else { throw Notice("无法列出环境数据。") }
-            let prefix = root.path + "/"
-            for case let path as URL in files {
+            // Enumerate only the two durable Chrome roots. Walk each directory
+            // explicitly so skipping a cache or a link never skips a sibling.
+            func copyItem(_ relative: String) throws {
                 try Task.checkCancellation()
-                guard path.path.hasPrefix(prefix) else { throw ArchiveStream.invalid }
-                let relative = String(path.path.dropFirst(prefix.count))
-                if relative != "Default", !allowed(relative) { files.skipDescendants(); continue }
-                let meta = try path.resourceValues(forKeys:keys)
-                if meta.isSymbolicLink == true { files.skipDescendants(); continue }
-                if meta.isDirectory == true { continue }
-                guard meta.isRegularFile == true else { continue }
+                let path = root.appendingPathComponent(relative)
+                var meta = stat()
+                guard lstat(path.path,&meta) == 0 else { throw Notice("环境文件在备份中变动或无法读取。") }
+                if meta.st_mode & S_IFMT == S_IFLNK { return }
+                if meta.st_mode & S_IFMT == S_IFDIR {
+                    guard meta.st_uid == getuid(), relative.utf8.count < 4096 else { throw Notice("环境子目录不安全。") }
+                    for name in try fm.contentsOfDirectory(atPath:path.path) where !ignored.contains(name) {
+                        try copyItem(relative + "/" + name)
+                    }
+                    return
+                }
+                guard meta.st_mode & S_IFMT == S_IFREG else { return }
+                guard allowed(relative) else { throw Notice("环境文件路径无效。") }
                 try autoreleasepool {
                     let (file,info) = try input(path,internalFile:true)
                     defer { try? file.close() }
@@ -166,7 +169,10 @@ enum ProfileBackup {
                     }
                 }
             }
-            guard !failed, Isolation.lockPID(root) == nil else { throw Notice("环境文件正在使用或读取不完整，备份未发布。") }
+            for name in ["Local State","Default"] where fm.fileExists(atPath:root.appendingPathComponent(name).path) {
+                try copyItem(name)
+            }
+            guard Isolation.lockPID(root) == nil else { throw Notice("环境正在使用，备份未发布。") }
         }
         try stream.put(4)
         try handle.synchronize()
