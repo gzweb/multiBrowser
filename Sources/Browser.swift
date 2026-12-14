@@ -41,6 +41,7 @@ struct Snapshot: Encodable {
     var engineDefault = "stable"
     var engineWarnings = [String]()
     var engineBusy = false
+    var syncing = false
 }
 
 enum Browser {
@@ -109,6 +110,8 @@ final class Controller {
     let catalog: Catalog
     let engines: EngineLibrary
     let windows: WindowManager
+    private(set) var windowSync: WindowSync?
+    private(set) var syncNotice: String?
     var windowEvents: (() -> Void)?
     private var sessions = [UUID: Session]()
     private var problems = [UUID: String]()
@@ -198,7 +201,7 @@ final class Controller {
         return Snapshot(profiles: rows, clash: detect(), chrome: testExecutable?() != nil || !engines.installed.isEmpty,
                         limit:Browser.maxCount, nodes:nodes,nodeWarning:nodeWarning,templates:catalog.templates,
                         engines:engines.inventory,engineDefault:engines.selection,engineWarnings:engines.warnings,
-                        engineBusy:engines.busy)
+                        engineBusy:engines.busy,syncing:windowSync?.activePlan != nil)
     }
 
     func removeEngine(_ key: String) throws {
@@ -346,6 +349,7 @@ final class Controller {
 
     private func discard(_ id: UUID, _ session: Session) {
         guard sessions[id] === session else { return }
+        syncUnavailable(id)
         windows.detach(id)
         session.monitor?.cancel()
         session.settings?.stop()
@@ -509,10 +513,19 @@ final class Controller {
             }
         }
         // Stagger launches while allowing slow proxy lookups to overlap.
-        let launches = reservations.enumerated().map { index, pair in
-            Task { @MainActor () -> String? in
+        // Limit cold starts, not running windows. Launching ten renderers at
+        // once can starve the first page's setup and time out its handshake.
+        let concurrentStarts = 3
+        var launches = [Task<String?, Never>]()
+        for (index, pair) in reservations.enumerated() {
+            let previous = index >= concurrentStarts ? launches[index - concurrentStarts] : nil
+            let launch = Task { @MainActor () -> String? in
                 let (row, session) = pair
-                if index > 0 { try? await Task.sleep(nanoseconds: UInt64(index) * 160_000_000) }
+                if let previous {
+                    _ = await previous.value
+                } else if index > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(index) * 160_000_000)
+                }
                 if session.phase == "stopping" || exiting { discard(row.id, session); return nil }
                 do {
                     guard let executable = session.engine?.executable ?? testExecutable?() else { throw Notice("找不到可用内核。") }
@@ -527,6 +540,7 @@ final class Controller {
                     return stopped ? nil : message
                 }
             }
+            launches.append(launch)
         }
         var failures: [String] = []
         for launch in launches {
@@ -555,6 +569,7 @@ final class Controller {
     private func close(_ id: UUID, _ s: Session) {
         guard s.phase != "stopping" else { return }
         s.phase = "stopping"
+        syncUnavailable(id)
         s.closeAttempt += 1
         let attempt = s.closeAttempt
         guard let process = s.process, process.isRunning else { s.relay?.stop(); return }
@@ -597,13 +612,67 @@ extension Controller {
             let pid = s.process?.isRunning == true ? s.process?.processIdentifier : nil
             return WindowItem(id:row.id,number:row.number,slot:s.slot,name:row.name,color:row.color,phase:s.phase,
                 paused:s.health.paused,warning:problems[row.id] != nil || s.usingCachedRegion || s.health.previousRegion != nil,
-                active:pid != nil && pid == front,dockMarked:windows.marked(row.id),pid:pid)
+                active:pid != nil && pid == front,dockMarked:windows.marked(row.id),
+                textStatus:windowSync?.textStatus(row.id),pid:pid)
         }.sorted { $0.slot < $1.slot }
     }
     func windowStatus() -> WindowStatus {
         WindowStatus(options:windows.options,items:windowItems(),screens:WindowScreens.desktop().areas,
-                     canUndo:windows.canUndo,conflicts:windows.conflicts,notice:windows.notice)
+                     canUndo:windows.canUndo,conflicts:windows.conflicts,notice:windows.notice,
+                     syncPlan:windowSync?.activePlan,syncNotice:syncNotice,syncPage:windowSync?.pageLabel)
     }
+    func startSync(_ plan: SyncPlan) async throws {
+        guard windowSync == nil, !exiting else { throw Notice("请先停止当前同步。") }
+        try plan.validate()
+        let browsers = try plan.members.map { id -> ChromeSettings in
+            guard let s = sessions[id], s.phase == "running", !s.health.paused,
+                  s.process?.isRunning == true, let chrome = s.settings else {
+                throw Notice("请选择正在运行且代理未暂停的浏览器窗口。")
+            }
+            return chrome
+        }
+        let sync = try WindowSync(plan:plan, browsers:browsers)
+        windowSync = sync
+        syncNotice = nil
+        sync.onTextStatusChange = { [weak self] in self?.changed?() }
+        sync.onPageChange = { [weak self,weak sync] in
+            guard let self, self.windowSync === sync else { return }
+            self.syncNotice = nil
+            self.changed?()
+        }
+        sync.onSkip = { [weak self, weak sync] message in
+            guard let self, self.windowSync === sync, self.syncNotice != message else { return }
+            self.syncNotice = message
+            self.changed?()
+        }
+        sync.onFailure = { [weak self, weak sync] reason in
+            guard let self, self.windowSync === sync else { return }
+            self.stopSync(reason)
+        }
+        do {
+            try await sync.start()
+            guard windowSync === sync else { throw Notice("窗口同步已取消。") }
+            changed?()
+        } catch {
+            if windowSync === sync { stopSync() }
+            throw error
+        }
+    }
+    func stopSync(_ reason: String? = nil) {
+        let previous = windowSync
+        windowSync = nil
+        syncNotice = reason
+        previous?.stop()
+        changed?()
+    }
+    private func syncUnavailable(_ id: UUID) {
+        if windowSync?.plan.members.contains(id) == true {
+            stopSync("参与的环境已关闭或代理已暂停，同步已停止。")
+        }
+    }
+    #if CHROME_TEST
+    func testChrome(_ id: UUID) -> ChromeSettings? { sessions[id]?.settings }
+    #endif
     func windowAction(_ action: WindowCommand, ids: [UUID]? = nil, plan: TilePlan? = nil) async throws -> String {
         let running = windowItems().filter { $0.phase == "running" }.map(\.id)
         let requested = ids?.filter { running.contains($0) } ?? running
@@ -638,6 +707,7 @@ extension Controller {
         s.relay?.pause()
         let notify = !s.health.paused
         s.health.paused = true
+        syncUnavailable(id)
         s.health.reason = reason
         changed?()
         if notify { proxyAlert?() }

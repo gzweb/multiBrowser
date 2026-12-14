@@ -75,6 +75,20 @@ func testWindowManagement(root: URL, vault: Vault) async throws {
     settings.dock = false
     settings.plan = TilePlan(style:.four,display:0)
     let row = catalog.items[0], other = catalog.items[1]
+    func plan(_ followers:[UUID], enabled:Bool = true) -> SyncPlan {
+        SyncPlan(leader:row.id,followers:followers,clicks:enabled,scroll:false,text:false)
+    }
+    try plan([other.id]).validate()
+    for invalid in [plan([]),plan([row.id]),plan([other.id,other.id]),plan([other.id],enabled:false),
+                    plan((0..<Browser.maxCount).map { _ in UUID() })] {
+        check((try? invalid.validate()) == nil,"sync.invalid")
+    }
+    let controller = Controller(catalog:catalog)
+    do {
+        try await controller.startSync(plan([other.id]))
+        check(false,"sync.idle")
+    } catch { check(controller.windowSync == nil,"sync.cleanup") }
+    print("PASS sync scope validation idle")
     let a = WindowBox(left:140,top:80,width:940,height:600)
     let b = WindowBox(left:240,top:150,width:850,height:660)
     let first = WindowStub([a,b]), second = WindowStub([left])

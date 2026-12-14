@@ -92,6 +92,47 @@ final class UITests: NSObject, NSApplicationDelegate {
         try await check("empty","return $('empty').hidden===false && $('rows').children.length===0")
         try await check("windows.open","$('windows').click();return $('utility').open && !$('window-tool').hidden")
         try await wait("windows.ready","!utilityBusy && $('win-arrange').disabled && $('layout-choices').children.length===8 && $('win-key-options').children.length===13")
+        try await check("sync.empty","""
+            $('window-tabs').querySelector('[data-win=sync]').click()
+            return $('sync-help').textContent.includes('不复制搜索词') && !$('window-sync').hidden && !$('sync-toggle').hidden && $('sync-toggle').disabled &&
+                   $('window-save').hidden && $('sync-clicks').checked && $('sync-scroll').checked && !$('sync-text').checked
+            """)
+        try await check("sync.choose","""
+            const running=[1,2,3,4].map(n=>({id:String(n),slot:n,number:n,phase:'running',name:'演示 '+n,paused:n===4}))
+            const saved=winState.items
+            winState.items=running
+            syncRows(running,true)
+            $('sync-all').click()
+            if($('sync-toggle').disabled || syncFollowers.size!==2 || syncFollowers.has('4'))return false
+            $('sync-text').click()
+            if(!$('sync-help').textContent.includes('回车'))return false
+            $('sync-text').click()
+            $('sync-leader').value='2'
+            $('sync-leader').onchange()
+            if(!syncFollowers.has('1') || syncFollowers.has('2'))return false
+            $('sync-clicks').click()
+            $('sync-scroll').click()
+            if(!$('sync-toggle').disabled)return false
+            winState.syncPlan={leader:'2',followers:['1'],clicks:true,scroll:true,text:false}
+            syncRows(running)
+            winState.syncPage='新页 · 第 1 层'
+            syncControls()
+            const ok=$('sync-state').textContent.includes('第 1 层') && $('sync-leader').disabled && $('sync-toggle').textContent==='停止同步' &&
+                     !$('sync-toggle').disabled && $('sync-rows').querySelectorAll('input:enabled').length===0
+            winState.syncPlan={leader:'1',followers:['2','3'],clicks:true,scroll:true,text:true}
+            running[1].textStatus='synced'
+            running[2].textStatus='notRetained'
+            syncRows(running)
+            const output=$('sync-rows').children
+            if(!output[0].textContent.includes('文字已同步') || !output[1].textContent.includes('页面未保留文字') ||
+               !output[1].querySelector('.engine-error') || output[2].textContent.includes('文字已同步'))return false
+            delete winState.syncPage
+            delete winState.syncPlan
+            winState.items=saved
+            windowRows(true)
+            $('window-tabs').firstElementChild.click()
+            return ok && $('sync-toggle').hidden && !$('window-save').hidden
+            """)
         try await check("windows.layout","$('layout-choices').lastChild.click();$('win-columns').value='3';$('win-rows').value='2';$('window-tabs').lastElementChild.click();const keys=$('win-key-options').querySelectorAll('select');keys[0].value=keys[1].value;$('window-save').click();return !$('win-columns-wrap').hidden")
         try await wait("windows.conflict","!utilityBusy && $('utility-message').textContent.includes('重复')")
         try await check("windows.save","$('win-default-keys').click();$('win-modifier').value='controlOption';$('window-save').click();return true")
@@ -179,6 +220,7 @@ final class UITests: NSObject, NSApplicationDelegate {
         try await check("compact.layout","return document.body.scrollWidth===innerWidth&&document.querySelector('.tablebox').scrollWidth===document.querySelector('.tablebox').clientWidth")
         try await check("windows.compact","$('windows').click();return $('windows').getBoundingClientRect().left>=0 && $('new').getBoundingClientRect().right <= innerWidth")
         try await wait("windows.compact.ready","!utilityBusy && $('utility').scrollWidth <= $('utility').clientWidth")
+        try await check("sync.compact","$('window-tabs').querySelector('[data-win=sync]').click();return $('utility').scrollWidth<=$('utility').clientWidth && $('sync-toggle').getBoundingClientRect().bottom<=innerHeight")
         try await check("windows.compact.close","$('utility-close').click();return true")
         try await wait("windows.compact.done","tool===''")
         print("PASS webkit window.toolbar settings keys.conflict live.slots colours compact")

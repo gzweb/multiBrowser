@@ -7,7 +7,7 @@ target="$(uname -m)-apple-macos13.0"
 flags=(-swift-version 5 -target "$target" -parse-as-library)
 models=(Sources/Models.swift Sources/Fingerprint.swift Sources/ProfileSettings.swift Sources/EngineModels.swift Sources/Proxy.swift)
 core=("${models[@]}" Sources/Nodes.swift Sources/Isolation.swift Sources/GeoIP.swift Sources/Health.swift Sources/LocalProbe.swift Sources/ChromeSettings.swift Sources/Resources.swift Sources/Backup.swift Sources/Transfer.swift Sources/Engines.swift Sources/EngineInstaller.swift Sources/EngineProbe.swift Sources/Browser.swift)
-core+=(Sources/WindowLayout.swift Sources/WindowManager.swift)
+core+=(Sources/WindowLayout.swift Sources/WindowManager.swift Sources/WindowSync.swift)
 desktop=(Sources/WindowPanel.swift Sources/App.swift)
 mkdir -p work
 case "${1:-app}" in
@@ -34,7 +34,7 @@ app|stage|release)
     work/icon-tool
     cp work/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
     cp Info.plist "$app/Contents/Info.plist"
-    cp Web/index.html Web/style.css Web/app.js Web/tools.js Web/engines.js Web/windows.js "$app/Contents/Resources/Web/"
+    cp Web/index.html Web/style.css Web/app.js Web/tools.js Web/engines.js Web/windows.js Web/sync-page.js "$app/Contents/Resources/Web/"
     install -m 755 "$binary" "$app/Contents/MacOS/MultiBrowser"
     plutil -lint "$app/Contents/Info.plist"
     codesign --force --sign - --identifier local.multibrowser.manager "$app"

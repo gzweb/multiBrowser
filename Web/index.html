@@ -33,7 +33,7 @@
 <main>
   <header class="head">
     <div class="titleline"><h1 id="title">全部环境</h1><span id="total">0</span></div>
-    <button id="windows" title="排列窗口、显示悬浮栏与设置快捷键（⌘ J）"><i data-ico="grid"></i>窗口管理</button>
+    <button id="windows" title="排列与同步窗口、设置悬浮栏和快捷键（⌘ J）"><i data-ico="grid"></i><span id="windows-label">窗口管理</span></button>
     <button id="audit" title="在本机检查独立进程和数据目录，无需联网"><i data-ico="shield"></i>隔离自检</button>
     <button id="bulk"><i data-ico="import"></i>批量导入</button>
     <button class="primary" id="new"><i data-ico="plus"></i>新建环境</button>
@@ -217,7 +217,7 @@
     <div class="modal-content">
       <section id="window-tool" hidden>
         <div id="window-tabs" class="segments">
-          <button data-win="layout">窗口排列</button><button data-win="appearance">悬浮栏与记忆</button><button data-win="keys">快捷键</button>
+          <button data-win="layout">窗口排列</button><button data-win="sync">窗口同步</button><button data-win="appearance">悬浮栏与记忆</button><button data-win="keys">快捷键</button>
         </div>
         <div id="window-layout">
           <div class="settings-line"><strong id="window-total">运行窗口</strong><select id="win-scope" aria-label="窗口操作范围"></select></div>
@@ -235,6 +235,25 @@
           </div>
           <p class="hint">按窗口分格，超出容量会增加行数。窗口过小时 Chrome 可能限制尺寸。切换布局不改指纹，撤销可返回排列前。</p>
           <div id="window-rows"></div>
+        </div>
+        <div id="window-sync" hidden>
+          <div class="settings-line">
+            <label for="sync-leader"><strong>主控窗口</strong></label>
+            <select id="sync-leader"></select>
+          </div>
+          <p class="hint">先在各环境打开相同网页。同步点击打开的新标签页或独立窗口会自动配对。切回原页或关闭主控新页，可继续原页同步。</p>
+          <div class="settings-line sync-head">
+            <strong id="sync-count">跟随窗口</strong><button id="sync-all" class="link">全选</button>
+          </div>
+          <div id="sync-rows" role="group" aria-labelledby="sync-count"></div>
+          <div class="sync-options">
+            <label><input type="checkbox" id="sync-clicks" checked>网页点击</label>
+            <label><input type="checkbox" id="sync-scroll" checked>滚动</label>
+            <label><input type="checkbox" id="sync-text" aria-describedby="sync-help">搜索与文本输入</label>
+          </div>
+          <p id="sync-help" class="hint"></p>
+          <p class="hint">点击可能提交表单。开启输入同步后请勿填写敏感信息。地址栏、密码框和系统快捷键不参与同步。</p>
+          <p id="sync-notice" class="engine-error" role="alert" hidden></p>
         </div>
         <div id="window-appearance" hidden>
           <div class="window-toggles">
@@ -330,7 +349,11 @@
       </div>
       <p hidden id="utility-message" role="status"></p>
     </div>
-    <footer class="modal-foot"><button id="remove-template" hidden>删除模板</button><div class="spacer"></div><button id="utility-close">关闭</button><button id="window-save" class="primary" hidden>保存窗口设置</button><button id="utility-save" class="primary" hidden>保存</button></footer>
+    <footer class="modal-foot"><button id="remove-template" hidden>删除模板</button>
+      <span id="sync-state" role="status" hidden></span>
+      <div class="spacer"></div><button id="utility-close">关闭</button>
+      <button id="sync-toggle" class="primary" hidden>开始同步</button>
+      <button id="window-save" class="primary" hidden>保存窗口设置</button><button id="utility-save" class="primary" hidden>保存</button></footer>
   </div>
 </dialog>
 <div role="status" id="toast" hidden></div>

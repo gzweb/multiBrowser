@@ -16,8 +16,9 @@ struct WindowItem: Encodable {
     let name, color, phase: String
     let paused, warning, active: Bool
     let dockMarked: Bool?
+    let textStatus: WindowSync.TextStatus?
     let pid: pid_t?
-    enum CodingKeys: CodingKey { case id,number,slot,name,color,phase,paused,warning,active,dockMarked }
+    enum CodingKeys: CodingKey { case id,number,slot,name,color,phase,paused,warning,active,dockMarked,textStatus }
     var label: String { String(format:"%03d",number) }
 }
 
@@ -28,6 +29,9 @@ struct WindowStatus: Encodable {
     let canUndo: Bool
     let conflicts: [String]
     let notice: String?
+    let syncPlan: SyncPlan?
+    let syncNotice: String?
+    let syncPage: String?
 }
 
 extension NSColor {

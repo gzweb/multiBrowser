@@ -132,6 +132,7 @@ final class WindowPanel: NSObject {
     private var displayTask: Task<Void,Never>?
     private var statusTask: Task<Void,Never>?
     private var status: String?
+    private var lastSyncNotice: String?
     private var items = [WindowItem]()
 
     init(controller: Controller, manager: NSWindow) {
@@ -223,6 +224,10 @@ final class WindowPanel: NSObject {
             RunLoop.main.add(t,forMode:.common)
         }
         lastActive = items.first(where:\.active)?.id
+        if let note = controller.syncNotice, note != lastSyncNotice {
+            inform(controller.windowSync == nil ? "同步已停止 · 查看窗口管理" : "有操作跳过 · 查看窗口管理")
+        }
+        lastSyncNotice = controller.syncNotice
         render()
         if !settings.badges { clearTags() }
     }
@@ -249,10 +254,12 @@ final class WindowPanel: NSObject {
         }
     }
     private func render() {
-        guard !items.isEmpty, settings.floatingBar else { bar.orderOut(nil); return }
-        let compact = settings.collapsed
-        let width: CGFloat = compact ? 204 : 254
-        let height = compact ? 42 : 88 + 35*CGFloat(items.count)
+        let sync = controller.windowSync?.activePlan
+        guard !items.isEmpty, settings.floatingBar || sync != nil else { bar.orderOut(nil); return }
+        let compact = settings.collapsed || !settings.floatingBar
+        let width: CGFloat = compact && sync == nil ? 204 : 254
+        let syncHeight: CGFloat = sync == nil ? 0 : 36
+        let height = (compact ? 42 : 88 + 35*CGFloat(items.count)) + syncHeight
         let surface = BarSurface(frame:NSRect(x:0,y:0,width:width,height:height))
         surface.material = .popover
         surface.state = .active
@@ -267,7 +274,7 @@ final class WindowPanel: NSObject {
         bar.setFrame(NSRect(x:x,y:y,width:width,height:height),display:false)
         bar.contentView = surface
         positioned = true
-        bar.level = settings.pinned ? .floating : .normal
+        bar.level = settings.pinned || !settings.floatingBar ? .floating : .normal
         func button(_ x:CGFloat,_ y:CGFloat,_ w:CGFloat,_ title:String,_ help:String,_ action:@escaping ()->Void) -> BarButton {
             let b = BarButton(frame:NSRect(x:x,y:y,width:w,height:28),text:title,help:help,action:action)
             surface.addSubview(b)
@@ -277,7 +284,8 @@ final class WindowPanel: NSObject {
         let paused = items.filter(\.paused).count
         let summary = paused > 0 ? "\(paused) 个已暂停" : "窗口  \(items.count) / \(Browser.maxCount)"
         let current = active.map { "#\($0.label) \($0.name)" }
-        let heading = NSTextField(labelWithString:status ?? (compact && paused == 0 ? (current ?? summary) : summary))
+        let tracking = controller.windowSync?.pageLabel.map { "同步中 · " + $0 }
+        let heading = NSTextField(labelWithString:status ?? tracking ?? (compact && paused == 0 ? (current ?? summary) : summary))
         heading.frame = NSRect(x:14,y:height-30,width:width-111,height:18)
         heading.lineBreakMode = .byTruncatingTail
         heading.font = .systemFont(ofSize:12,weight:.semibold)
@@ -293,6 +301,22 @@ final class WindowPanel: NSObject {
             self?.modify { $0.collapsed.toggle() }
         }
         fold.image = NSImage(systemSymbolName:compact ? "chevron.down":"chevron.up",accessibilityDescription:"折叠或展开")
+        pin.isHidden = !settings.floatingBar
+        fold.isHidden = !settings.floatingBar
+        if let sync, let leader = items.first(where:{ $0.id == sync.leader }) {
+            let issue = items.first { $0.textStatus?.needsAttention == true }
+            let summary = issue.map { "#\($0.label) 文字未同步" } ?? "主控 #\(leader.label) → \(sync.followers.count) 个跟随"
+            let text = NSTextField(labelWithString:summary)
+            text.frame = NSRect(x:14,y:12,width:155,height:18)
+            text.font = .systemFont(ofSize:12,weight:.semibold)
+            text.textColor = issue == nil ? .systemGreen : .systemOrange
+            if issue != nil { text.toolTip = "在「窗口同步」中查看各窗口的输入状态" }
+            surface.addSubview(text)
+            let stop = button(width-82,7,74,"停止同步","立即停止窗口同步") { [weak self] in
+                self?.controller.stopSync()
+            }
+            stop.contentTintColor = .systemRed
+        }
         if !compact {
             for (index,item) in items.enumerated() {
                 let row = button(8,height-72-CGFloat(index)*35,width-16,"",item.name) { [weak self] in self?.activate(item.id) }
@@ -321,10 +345,11 @@ final class WindowPanel: NSObject {
                 state.textColor = item.paused || item.warning ? .systemOrange : item.active ? color : .secondaryLabelColor
                 [tag,label,state].forEach { row.addSubview($0) }
             }
-            _ = button(7,8,52,"排列","按当前布局排列") { [weak self] in self?.perform(.arrange) }
-            _ = button(62,8,62,"最小化","最小化全部") { [weak self] in self?.perform(.minimize) }
-            _ = button(126,8,54,"恢复","恢复全部") { [weak self] in self?.perform(.restore) }
-            _ = button(181,8,66,"布局…","打开窗口管理") { [weak self] in self?.openManager(showSettings:true) }
+            let y = 8 + syncHeight
+            _ = button(7,y,52,"排列","按当前布局排列") { [weak self] in self?.perform(.arrange) }
+            _ = button(62,y,62,"最小化","最小化全部") { [weak self] in self?.perform(.minimize) }
+            _ = button(126,y,54,"恢复","恢复全部") { [weak self] in self?.perform(.restore) }
+            _ = button(181,y,66,"布局…","打开窗口管理") { [weak self] in self?.openManager(showSettings:true) }
         }
         if !bar.isVisible || settings.pinned { bar.orderFrontRegardless() }
     }
@@ -390,6 +415,20 @@ final class WindowPanel: NSObject {
         while tags.count > count { tags.removeLast().orderOut(nil) }
     }
     #if CHROME_TEST
+    func verifySyncStop() throws {
+        defer {
+            timer?.invalidate()
+            bar.orderOut(nil)
+            clearTags()
+            controller.windows.changed = nil
+            controller.windowEvents = nil
+        }
+        guard bar.isVisible, let stop = bar.contentView?.subviews.compactMap({ $0 as? BarButton })
+            .first(where:{ $0.title == "停止同步" }) else { throw Notice("sync.panel") }
+        stop.performClick(nil)
+        guard controller.windowSync == nil else { throw Notice("sync.panel.stop") }
+    }
+
     func verifyPanel() throws {
         defer {
             timer?.invalidate()

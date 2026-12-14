@@ -216,8 +216,18 @@ td.number{font-weight:650;overflow-wrap:anywhere}
 .win-fields select,.win-fields input{width:100%;min-width:0;margin-top:5px;height:33px;font-size:13px}
 .window-actions{margin-top:16px}
 .window-actions button{height:33px}
-#window-rows{margin-top:15px;max-height:210px;overflow:auto;border:1px solid var(--line);border-radius:9px}
-#window-rows>p{padding:13px 14px;margin:0}
+#window-rows,#sync-rows{margin-top:15px;max-height:210px;overflow:auto;border:1px solid var(--line);border-radius:9px}
+#window-rows>p,#sync-rows>p{padding:13px 14px;margin:0}
+.sync-head{margin-top:10px}
+#sync-leader{width:60%}
+#sync-rows{max-height:177px;margin-top:4px}
+#sync-rows label,.sync-options label{cursor:pointer}
+#sync-rows label:has(:checked),#windows.syncing{background:#edf4ff;color:var(--blue)}
+.sync-options,.sync-options label{display:flex;align-items:center;gap:7px;font-size:13px}
+.sync-options{gap:24px;margin-top:16px}
+#sync-notice{font-size:12px;margin:8px 0 0}
+#sync-state{color:var(--muted);font-size:13px}
+#sync-state.syncing{color:var(--green);font-weight:600}
 .win-row{height:44px;padding:0 10px;gap:15px}
 .win-row+.win-row{border-top:1px solid var(--line)}
 .win-row strong{padding:2px 7px;font-size:12px;border-radius:5px;color:white;font-variant-numeric:tabular-nums}

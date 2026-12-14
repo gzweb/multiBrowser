@@ -36,6 +36,9 @@ for(const b of $('window-tabs').children)b.onclick=()=>{
     item.classList.toggle('active',item===b)
     $('window-'+item.dataset.win).hidden=item!==b
   }
+  const sync=b.dataset.win==='sync'
+  $('window-save').hidden=sync
+  $('sync-toggle').hidden=$('sync-state').hidden=!sync
   message()
 }
 const winKeyLabels=[...Array.from({length:9},(_,i)=>'切换槽位 '+(i+1)),'返回管理器','窗口排列','全部最小化','恢复窗口']
@@ -79,8 +82,106 @@ function readWindowSettings() {
   for (const name of winToggles)result[name]=$('win-'+name).checked
   return result
 }
-function windowRows() {
+const syncKinds=['clicks','scroll','text']
+const syncTextLabels={synced:'文字已同步',unmatched:'未找到输入框',hidden:'标签页不可见',
+  edited:'跟随端已修改',notRetained:'页面未保留文字',loading:'输入时正在加载',unavailable:'输入未确认'}
+let syncLeader='',syncFollowers=new Set()
+function syncControls() {
+  const active=!!winState.syncPlan, total=syncFollowers.size
+  const available=$('sync-rows').querySelectorAll('input:not(:disabled)').length
+  $('sync-count').textContent='跟随窗口 · 已选 '+total+' 个'
+  $('sync-all').hidden=active || !available
+  $('sync-all').textContent=total===available?'清空':'全选'
+  const enabled=syncKinds.some(key=>$('sync-'+key).checked)
+  $('sync-toggle').disabled=!active && (!syncLeader || !total || !enabled)
+  $('sync-toggle').textContent=active?'停止同步':'开始同步'
+  $('sync-toggle').classList.toggle('danger',active)
+  $('sync-state').classList.toggle('syncing',active)
+  $('sync-help').textContent=!$('sync-text').checked?
+    '当前不复制搜索词。要联动百度搜索，请同时勾选「网页点击」和「搜索与文本输入」。':
+    $('sync-clicks').checked?'可同步普通输入框和百度搜索词。按回车或点搜索按钮，各窗口会分别搜索。':
+    '仅复制输入内容。同步提交百度搜索还需要勾选「网页点击」。'
+  $('sync-state').textContent=active?'同步中 · '+(winState.syncPage || '原页')+' · '+total+' 个跟随窗口':
+    !syncLeader || !total?'请至少选择一个跟随窗口':!enabled?'请至少选择一种操作':'1 个主控 → '+total+' 个跟随'
+}
+function syncRows(running,first) {
+  const plan=winState.syncPlan, ready=running.filter(item=>!item.paused)
+  const usable=id=>ready.some(item=>item.id===id)
+  if(first || plan) {
+    syncLeader=plan?.leader || ids.find(usable) || ready[0]?.id || ''
+    syncFollowers=new Set(plan?.followers || ids)
+    for(const key of syncKinds)$('sync-'+key).checked=plan?plan[key]:key!=='text'
+  }
+  if(!usable(syncLeader))syncLeader=ready[0]?.id || ''
+  syncFollowers=new Set([...syncFollowers].filter(id=>id!==syncLeader && usable(id)))
+  const leader=$('sync-leader')
+  leader.replaceChildren(...ready.map(item=>new Option(number(item.number)+' '+item.name,item.id)))
+  if(!ready.length)leader.add(new Option('暂无可用窗口',''))
+  leader.value=syncLeader
+  leader.disabled=!!plan || !ready.length
+  for(const key of syncKinds)$('sync-'+key).disabled=!!plan
+  const rows=running.filter(item=>item.id!==syncLeader).map(item=>{
+    const row=el('label','win-row'),box=el('input'),chip=el('strong','',number(item.number))
+    box.type='checkbox'
+    box.value=item.id
+    box.checked=syncFollowers.has(item.id)
+    box.disabled=!!plan || item.paused
+    box.onchange=()=>{
+      if(box.checked)syncFollowers.add(item.id)
+      else syncFollowers.delete(item.id)
+      syncControls()
+    }
+    chip.style.backgroundColor=item.color
+    const tracked=plan?.text && box.checked
+    const input=tracked?item.textStatus:null
+    const problem=input && !['synced','edited'].includes(input)
+    const detail=tracked?(syncTextLabels[input] || '等待输入'):'槽位 '+item.slot
+    row.append(box,chip,el('span','win-name',item.name),
+      el('span',item.paused || problem?'engine-error':'win-slot',item.paused?'代理暂停':detail))
+    return row
+  })
+  if(!rows.length)rows.push(el('p','hint','请先启动至少两个环境。'))
+  $('sync-rows').replaceChildren(...rows)
+  $('sync-notice').textContent=winState.syncNotice || ''
+  $('sync-notice').hidden=!winState.syncNotice
+  syncControls()
+}
+for(const key of syncKinds)$('sync-'+key).onchange=syncControls
+$('sync-leader').onchange=()=>{
+  const next=$('sync-leader').value
+  if(syncFollowers.delete(next))syncFollowers.add(syncLeader)
+  syncLeader=next
+  syncRows(winState.items.filter(item=>item.phase==='running'))
+}
+$('sync-all').onclick=()=>{
+  const boxes=[...$('sync-rows').querySelectorAll('input:not(:disabled)')]
+  const select=boxes.some(box=>!box.checked)
+  syncFollowers.clear()
+  for(const box of boxes) {
+    box.checked=select
+    if(select)syncFollowers.add(box.value)
+  }
+  syncControls()
+}
+$('sync-toggle').onclick=()=>perform(async()=>{
+  ++windowTicket
+  if(winState.syncPlan) {
+    winState=await getLocal('stopWindowSync')
+    $('sync-text').checked=false
+    windowRows()
+    message('窗口同步已停止。')
+    return
+  }
+  const syncPlan={leader:syncLeader,followers:[...syncFollowers]}
+  for(const key of syncKinds)syncPlan[key]=$('sync-'+key).checked
+  winState=await getLocal('startWindowSync',{syncPlan})
+  windowRows()
+  try { await invoke('focus',{id:syncLeader}) }
+  catch { message('同步已开启，请手动切换到主控窗口。') }
+})
+function windowRows(first=false) {
   const all=winState.items.filter(x=>x.phase==='running')
+  syncRows(all,first)
   const chosen=all.filter(x=>ids.includes(x.id))
   const scope=$('win-scope').value|| (ids.length?'chosen':'all')
   $('win-scope').replaceChildren(new Option('全部运行环境（'+all.length+'）','all'))
@@ -108,17 +209,23 @@ function windowRows() {
   $('window-rows').replaceChildren(...rows)
   $('win-conflicts').textContent=winState.conflicts.length?'快捷键已被占用：'+winState.conflicts.join('、'):''
 }
-$('win-scope').onchange=windowRows
+$('win-scope').onchange=()=>windowRows()
 async function loadWindows(first=false) {
   const ticket=++windowTicket
   const state=await getLocal('windowStatus')
   if(ticket!==windowTicket || tool!=='windows')return
+  if(winState?.syncPlan && !state.syncPlan)$('sync-text').checked=false
   winState=state
-  if(first)fillWindowSettings(state)
-  windowRows()
+  if(first) {
+    fillWindowSettings(state)
+    if(state.syncPlan || state.syncNotice)$('window-tabs').querySelector('[data-win=sync]').click()
+  }
+  windowRows(first)
   if(state.notice)message(state.notice,true)
 }
 window.updateWindowTool=()=>{
+  $('windows').classList.toggle('syncing',!!store.syncing)
+  $('windows-label').textContent=store.syncing?'同步中':'窗口管理'
   if(tool==='windows'&&$('utility').open&&!utilityBusy)loadWindows().catch(e=>message(errText(e),true))
 }
 window.openWindowTools=()=>{

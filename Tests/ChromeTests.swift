@@ -63,8 +63,8 @@ private func fakeWebsite(_ stream: Stream, _ index:Int, _ auth:Credentials?, _ s
     guard parts.count==3, parts[0]=="GET" else {return}
     var path = String(parts[1])
     if !socks {
-        guard path.hasPrefix("http://browser.test/") else {return}
-        path.removeFirst("http://browser.test".count)
+        guard let origin = ["http://browser.test","http://result.test"].first(where:{ path.hasPrefix($0+"/") }) else {return}
+        path.removeFirst(origin.count)
     }
     var body = "ok"
     let match = """
@@ -73,7 +73,71 @@ private func fakeWebsite(_ stream: Stream, _ index:Int, _ auth:Credentials?, _ s
         if (navigator.language !== '\(region.language)') fetch('/wrong/language')
         if (!matchMedia('(prefers-color-scheme: \(fingerprint.scheme.rawValue))').matches) fetch('/wrong/scheme')
         """
-    if path == "/start/\(index)" {
+    if path == "/sync" || path == "/sync-modern" || path == "/next" {
+        body = """
+        <!doctype html><style>body{margin:0;height:4000px}button{width:120px;height:50px}</style>
+        <button onclick="this.textContent=Number(this.textContent)+1">0</button>
+        <input id="query" type="search"><input id="protected" type="password">
+        <input id="otp" autocomplete="one-time-code"><a href="/next" style="position:fixed;top:0;left:125px;width:75px;height:50px">Next</a>
+        <label style="position:fixed;top:0;left:215px;width:150px;height:50px">Check <input type="checkbox" id="choice"></label>
+        <style>
+        .field,.submit,#stable{position:fixed;top:72px;height:34px;box-sizing:border-box}
+        .field{left:10px;width:175px}.submit{left:195px;width:95px}#stable{left:310px;width:90px}
+        </style>
+        <form id="classic"><input id="kw" name="wd" class="field" autocomplete="off"><input type="submit" id="su" class="submit"></form>
+        <div id="modern"><textarea id="chat-textarea" class="field"></textarea><button id="chat-submit-button" class="submit"><span>Search</span></button></div>
+        <button id="stable" onclick="this.textContent='done'">Test</button>
+        <div id="content_left" style="position:fixed;left:10px;top:120px">
+          <h3 style="margin:0"><a href="/hop" target="_blank" rel="noopener" style="display:block;width:110px;height:40px">Result</a></h3>
+        </div>
+        <button id="single" style="position:fixed;left:180px;top:120px"
+            onclick="if(\(index)===0)window.open('/item','_blank')">Single</button>
+        <script>
+        // Two public search layouts, with different visibility and extra siblings.
+        const modernLayout = \(index) === \(path == "/sync-modern" ? 0 : 1)
+        document.querySelector('#classic').hidden=modernLayout
+        document.querySelector('#modern').hidden=!modernLayout
+        const field=document.querySelector(modernLayout?'#chat-textarea':'#kw')
+        if(\(index)===2) {
+          // On the third page, focusing the visible classic box mounts a
+          // second, transparent layout. Its elements still have client rects.
+          field.addEventListener('focus',()=>{
+            const background=document.querySelector('#modern')
+            background.style.cssText='opacity:0;pointer-events:none'
+            background.hidden=false
+          },{once:true})
+          field.addEventListener('input',e=>{
+            if(window.rejectEdit)field.value=''
+            if(e.isTrusted)window.nativeEdit=true
+          })
+        }
+        window.searchCount=0
+        function search(e){ e.preventDefault(); window.searchCount++; window.searched=field.value }
+        document.querySelector('#classic').onsubmit=search
+        document.querySelector('#chat-submit-button').onclick=search
+        if(modernLayout)field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)search(e)}
+        if(\(index)!==0) document.querySelector('#classic').before(document.createElement('aside'))
+        </script>
+        """
+    } else if path == "/hop" {
+        body = "<!doctype html><script>setTimeout(()=>location.replace('http://result.test/item'),120)</script>"
+    } else if path == "/item" || path == "/deeper" {
+        body = """
+        <!doctype html><style>body{margin:0;height:3100px}button{width:110px;height:45px}</style>
+        <button id="counter" onclick="this.textContent=Number(this.textContent)+1">0</button>
+        <button id="more" onclick="window.open('/deeper','_blank','popup,width=620,height=460')">More</button>
+        <input id="editor" type="text" style="position:fixed;top:60px;left:5px;height:35px">
+        <script>
+        window.configured=Intl.DateTimeFormat().resolvedOptions().timeZone==='\(region.timeZone)' &&
+          Intl.NumberFormat().resolvedOptions().locale==='\(region.language)' &&
+          matchMedia('(prefers-color-scheme: \(fingerprint.scheme.rawValue))').matches
+        let reset=true
+        editor.addEventListener('input',e=>{
+          if(!e.isTrusted && reset){reset=false;editor.value=''}
+        })
+        </script>
+        """
+    } else if path == "/start/\(index)" {
         await counts.start()
         if !lines.contains(where: { $0.lowercased().hasPrefix("accept-language: " + region.language.lowercased()) }) {
             print("CHECK mismatch header")
@@ -214,6 +278,256 @@ struct ChromeTests {
         }
     }
     @MainActor
+    static func checkSync(_ app: Controller, _ ids: [UUID], visible: Bool) async throws {
+        try await app.start(ids)
+        if visible {
+            _ = try await app.windowAction(.arrange,ids:ids,plan:TilePlan(style:.four))
+            try await app.focus(ids[0])
+        }
+        var pages = try ids.map { id -> (ChromeSettings,String) in
+            guard let chrome = app.testChrome(id), chrome.managedPages.count == 1,
+                  let session = chrome.managedPages.keys.first else { throw Notice("sync.target") }
+            return (chrome,session)
+        }
+        func matches(_ i:Int,_ script:String) async throws -> Bool {
+            let (chrome,session) = pages[i]
+            let reply = try await chrome.send("Runtime.evaluate",["expression":script,"returnByValue":true],to:session)
+            return (reply["result"] as? [String:Any])?["value"] as? Bool == true
+        }
+        func expect(_ indexes:[Int],_ expression:String,_ label:String) async throws {
+            for i in indexes {
+                var ok = false
+                for _ in 0..<60 {
+                    if (try? await matches(i,expression)) == true { ok = true; break }
+                    try await Task.sleep(nanoseconds:40_000_000)
+                }
+                if !ok {
+                    print("CHECK sync failed.page=\(i) active=\(app.windowSync?.activePlan != nil) notice=\(app.syncNotice != nil)")
+                    let focus = (try? await matches(i,"document.hasFocus()")) == true
+                    let shown = (try? await matches(i,"!document.hidden")) == true
+                    let hit = (try? await matches(i,"document.elementFromPoint(20,20)===document.querySelector('button')")) == true
+                    print("CHECK sync focused=\(focus) visible=\(shown) hit=\(hit) front=\(app.windowItems().contains{ $0.id==ids[i] && $0.active })")
+                    throw Notice("sync."+label)
+                }
+            }
+        }
+        func click(_ i:Int, x:Int = 20, y:Int = 20) async throws {
+            let (chrome,session) = pages[i]
+            for type in ["mousePressed","mouseReleased"] {
+                try await chrome.send("Input.dispatchMouseEvent",
+                    ["type":type,"x":x,"y":y,"button":"left","clickCount":1],to:session)
+            }
+        }
+        func type(_ selector:String) async throws {
+            _ = try await matches(0,"document.getElementById('\(selector)').focus()")
+            try await pages[0].0.send("Input.insertText",["text":"测试 abc"],to:pages[0].1)
+        }
+        let followers = [1,2]
+        func expectTextStatus(_ i: Int, _ expected: WindowSync.TextStatus) async throws {
+            for _ in 0..<55 {
+                if app.windowSync?.textStatus(ids[i]) == expected { return }
+                try await Task.sleep(nanoseconds:40_000_000)
+            }
+            throw Notice("sync.text.status."+expected.rawValue)
+        }
+        let plan = SyncPlan(leader:ids[0],followers:[ids[1],ids[2]],clicks:true,scroll:true,text:true)
+        try await expect([0,1,2],"!!document.querySelector('button') && !!field","ready")
+        if visible, let front = await pages[0].0.primaryBounds(), let back = await pages[2].0.primaryBounds() {
+            _ = try await pages[2].0.move(back.id,to:front.frame)
+            try await app.focus(ids[0])
+        }
+        try await app.startSync(plan)
+        let button = "document.querySelector('button')"
+        try await click(0)
+        try await expect([0],"document.hasFocus()","active")
+        try await expect(followers,button+".textContent==='1'","click")
+        try await click(0,x:230)
+        try await expect([0,1,2],"choice.checked","label")
+        try await click(1)
+        if visible { try await app.focus(ids[0]) }
+        _ = try await matches(0,button+".click()")
+        try await type("protected")
+        try await type("otp")
+        try await type("query")
+        try await expect(followers,"query.value==='测试 abc' && !protected.value && !otp.value && choice.checked","field")
+        guard try await matches(0,button+".textContent==='2'"),
+              try await matches(2,button+".textContent==='1'") else { throw Notice("sync.feedback") }
+        try await click(0,x:325,y:85)
+        try await expect(followers,"document.getElementById('stable').textContent==='done'","anchor")
+        try await click(0,x:60,y:85)
+        try await expect(followers,"document.activeElement===field","search.focus")
+        _ = try await matches(0,"field.value='ignored';field.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));field.value=''")
+        let (source,session) = pages[0]
+        try await source.send("Input.imeSetComposition",["text":"ce","selectionStart":2,"selectionEnd":2],to:session)
+        try await expect(followers,"field.value===''","search.composition")
+        try await source.send("Input.insertText",["text":"测试"],to:session)
+        try await expect([0,1],"field.value==='测试'","search.input")
+        try await expect([2],"field.value==='测试' && document.querySelector('#chat-textarea').value===''","third.visible.field")
+        try await expect([2],"window.nativeEdit===true","third.native")
+        // A late page redraw used to happen after the previous one-shot check.
+        try await Task.sleep(nanoseconds:185_000_000)
+        _ = try await matches(2,"field.value=''")
+        try await expect([2],"field.value==='测试'","third.late.redraw")
+        try await expectTextStatus(1,.synced)
+        try await expectTextStatus(2,.synced)
+        _ = try await matches(2,"window.rejectEdit=true")
+        try await source.send("Input.insertText",["text":"123"],to:session)
+        try await expect([1],"field.value==='测试123'","second.unaffected")
+        try await expectTextStatus(2,.notRetained)
+        guard app.windowStatus().items.first(where: { $0.id==ids[1] })?.textStatus == .synced else {
+            throw Notice("sync.third.isolation")
+        }
+        _ = try await matches(2,"window.rejectEdit=false")
+        _ = try await matches(0,"field.select()")
+        try await source.send("Input.insertText",["text":"测试"],to:session)
+        try await expect([0,1,2],"field.value==='测试'","third.recover")
+        try await expectTextStatus(2,.synced)
+        print("PASS sync third.visible native.input redraw independent.status recovery")
+        try await source.send("Input.dispatchKeyEvent",["type":"keyDown","key":"Enter","code":"Enter",
+            "windowsVirtualKeyCode":13,"text":"\r"],to:session)
+        try await source.send("Input.dispatchKeyEvent",["type":"keyUp","key":"Enter","code":"Enter",
+            "windowsVirtualKeyCode":13],to:session)
+        try await expect([0,1,2],"window.searchCount===1 && window.searched==='测试'","search.enter")
+        try await click(0,x:235,y:85)
+        try await expect([0,1,2],"window.searchCount===2 && window.searched==='测试'","search.button")
+        print("PASS sync search layouts ime enter button stable.anchor")
+        let roots = pages.map { $0.1 }
+        func waitGroup(_ label:String, from old:[String], matching expected:[String]? = nil) async throws {
+            for _ in 0..<200 {
+                if let sessions = app.windowSync?.testSessions, sessions.count == ids.count,
+                   sessions != old, expected == nil || sessions == expected {
+                    for i in pages.indices { pages[i].1 = sessions[i] }
+                    try await expect([0],"document.hasFocus() && !document.hidden",label+".focus")
+                    return
+                }
+                try await Task.sleep(nanoseconds:40_000_000)
+            }
+            print("CHECK sync targets=\(pages.map { $0.0.managedPages.count }.reduce(0,+)) active=\(app.windowSync != nil) notice=\(app.syncNotice != nil)")
+            throw Notice("sync."+label)
+        }
+        func closeSource() async throws {
+            guard let target = source.managedPages[pages[0].1] else { throw Notice("sync.close.source") }
+            try await source.send("Target.closeTarget",["targetId":target])
+        }
+        try await click(0,x:30,y:130)
+        try await waitGroup("result",from:roots)
+        try await expect([0,1,2],"location.hostname==='result.test' && !!document.getElementById('counter')","redirect")
+        try await expect([0,1,2],"window.configured","result.settings")
+        try await Task.sleep(nanoseconds:220_000_000)
+        guard app.windowStatus().syncPage == "新页 · 第 1 层" else { throw Notice("sync.result.state") }
+        let resultSessions = pages.map { $0.1 }
+        try await click(0)
+        try await expect([0,1,2],"counter.textContent==='1'","result.click")
+        try await click(0,x:30,y:75)
+        for word in ["中文","连续","输入"] {
+            try await source.send("Input.imeSetComposition",["text":"abc","selectionStart":3,"selectionEnd":3],to:pages[0].1)
+            _ = try await matches(0,"window.dispatchEvent(new FocusEvent('blur'))")
+            try await source.send("Input.insertText",["text":word],to:pages[0].1)
+            // The fixture discards the first mirrored value during a redraw.
+            if word == "中文" { try await expect(followers,"editor.value==='中文'","result.repair") }
+        }
+        try await expect([0,1,2],"editor.value==='中文连续输入'","result.ime")
+        // Switch again as soon as the source is visible. An older asynchronous
+        // focus request must not bring the previous tab back over the new one.
+        for _ in 0..<3 {
+            try await source.send("Page.bringToFront",to:roots[0])
+            try await waitGroup("switch.back",from:resultSessions,matching:roots)
+            try await source.send("Page.bringToFront",to:resultSessions[0])
+            try await waitGroup("switch.result",from:roots,matching:resultSessions)
+        }
+        try await expect(followers,"!document.hidden","switch.followers")
+        try await expect([0],"document.hasFocus() && !document.hidden","switch.stable")
+        try await click(0,x:150)
+        try await waitGroup("popup",from:resultSessions)
+        let popupSessions = pages.map { $0.1 }
+        try await expect([0,1,2],"location.pathname==='/deeper' && !!document.getElementById('counter')","popup.ready")
+        try await expect([0,1,2],"window.configured","popup.settings")
+        guard app.windowStatus().syncPage == "新页 · 第 2 层" else { throw Notice("sync.popup.state") }
+        try await click(0)
+        try await expect([0,1,2],"counter.textContent==='1'","popup.click")
+        try await closeSource()
+        try await waitGroup("close.popup",from:popupSessions,matching:resultSessions)
+        try await click(0)
+        try await expect([0,1,2],"counter.textContent==='2'","popup.return")
+        try await closeSource()
+        try await waitGroup("close.result",from:resultSessions,matching:roots)
+        guard app.windowStatus().syncPage == "原页" else { throw Notice("sync.root.state") }
+        print("PASS sync result redirect repeat.ime switch nested.popup return")
+        let originalSessions = Set(source.managedPages.keys)
+        try await click(0,x:195,y:135)
+        for _ in 0..<100 where app.syncNotice == nil { try await Task.sleep(nanoseconds:50_000_000) }
+        let opened = Set(source.managedPages.keys).subtracting(originalSessions)
+        guard opened.count == 1, let unpaired = opened.first, app.syncNotice != nil,
+              app.windowSync?.testSessions == roots else { throw Notice("sync.partial") }
+        pages[0].1 = unpaired
+        try await expect([0],"!!document.getElementById('editor')","partial.open")
+        try await type("editor")
+        try await expect(followers,"field.value==='测试' && window.searchCount===2","partial.isolated")
+        try await closeSource()
+        pages[0].1 = roots[0]
+        try await source.send("Page.bringToFront",to:roots[0])
+        try await expect([0],"document.hasFocus()","partial.return")
+        print("PASS sync unpaired excluded original group retained")
+        _ = try await matches(0,"scrollTo(0,document.documentElement.scrollHeight)")
+        try await expect(followers,"scrollY>0 && scrollY+innerHeight>=document.documentElement.scrollHeight-1","scroll")
+        print("PASS sync two.followers click input sensitive.skip scroll no.feedback")
+        if visible {
+            var options = app.windows.options
+            options.floatingBar = false
+            options.shortcuts = false
+            try app.windows.update(options)
+            let manager = NSWindow(contentRect:.zero,styleMask:.borderless,backing:.buffered,defer:false)
+            manager.isReleasedWhenClosed = false
+            let panel = WindowPanel(controller:app,manager:manager)
+            try panel.verifySyncStop()
+            print("PASS sync visible.windows floating.stop")
+        } else { app.stopSync() }
+        _ = try await matches(0,"scrollTo(0,0)")
+        try await Task.sleep(nanoseconds:120_000_000)
+        try await click(0)
+        try await Task.sleep(nanoseconds:120_000_000)
+        guard try await matches(2,button+".textContent==='1'") else { throw Notice("sync.stop") }
+        print("PASS sync stopped.no.forward")
+        let clicksOnly = SyncPlan(leader:ids[0],followers:[ids[2]],clicks:true,scroll:false,text:false)
+        try await app.startSync(clicksOnly)
+        if visible { try await app.focus(ids[0]) }
+        try await type("query")
+        try await click(0)
+        try await expect([2],button+".textContent==='2' && query.value==='测试 abc'","restart")
+        try await expect([1],button+".textContent==='2'","scope")
+        try await click(0,x:150)
+        try await expect([0,2],"location.pathname==='/next' && !!document.querySelector('button')","navigation")
+        try await Task.sleep(nanoseconds:150_000_000)
+        guard app.windowSync?.activePlan != nil else { throw Notice("sync.attach") }
+        try await expect([0],"document.hasFocus() && document.elementFromPoint(20,20) === document.querySelector('button')","focus")
+        try await click(0)
+        try await expect([0],button+".textContent==='1'","local.click")
+        try await expect([2],button+".textContent==='1'","new.document")
+        print("PASS sync same.origin navigation reattach")
+        _ = try await matches(2,button+".hidden=true")
+        try await click(0)
+        for _ in 0..<50 where app.syncNotice == nil { try await Task.sleep(nanoseconds:40_000_000) }
+        guard app.windowStatus().syncPlan == clicksOnly, app.syncNotice != nil else { throw Notice("sync.mismatch") }
+        _ = try await matches(2,button+".hidden=false")
+        try await click(0)
+        try await expect([2],button+".textContent==='2'","mismatch.recovery")
+        try await pages[2].0.send("Page.navigate",["url":"about:blank"],to:pages[2].1)
+        for _ in 0..<50 where app.windowStatus().syncPlan != nil { try await Task.sleep(nanoseconds:40_000_000) }
+        guard app.windowStatus().syncPlan == nil else { throw Notice("sync.origin") }
+        do {
+            try await app.startSync(clicksOnly)
+            throw Notice("sync.internal")
+        } catch {
+            guard app.windowSync == nil else { throw Notice("sync.internal") }
+        }
+        print("PASS sync mismatch protected.page disconnect")
+        try await app.startSync(SyncPlan(leader:ids[0],followers:[ids[1]],clicks:true,scroll:false,text:false))
+        app.stop([ids[1]])
+        guard app.windowStatus().syncPlan == nil, app.windowStatus().syncNotice != nil else { throw Notice("sync.exit") }
+        print("PASS sync stop restart subset options shutdown")
+    }
+
+    @MainActor
     static func run() async throws {
         if CommandLine.arguments.contains("--engines") {
             try await testLibrary(download:CommandLine.arguments.contains("--official"))
@@ -221,9 +535,10 @@ struct ChromeTests {
         }
         guard Browser.executable() != nil else {throw Notice("no.chrome")}
         let pair = CommandLine.arguments.contains("--window-pair")
+        let sync = CommandLine.arguments.contains("--sync")
         let window = pair || CommandLine.arguments.contains("--window")
         if window { NSApplication.shared.setActivationPolicy(.accessory) }
-        let count = pair ? 2 : window ? 1 : CommandLine.arguments.contains("--small") ? 4 :
+        let count = sync ? 3 : pair ? 2 : window ? 1 : CommandLine.arguments.contains("--small") ? 4 :
             (ProcessInfo.processInfo.physicalMemory >= 12*1024*1024*1024 ? 10 : 4)
         let root = URL(fileURLWithPath:"work",isDirectory:true).appendingPathComponent(UUID().uuidString)
         let catalog = try Catalog(directory:root,vault:FakeVault())
@@ -257,18 +572,19 @@ struct ChromeTests {
             let args = Browser.arguments(directory:dir,proxy:ep)
             // macOS can occlude the fixture window while a test runs. Keep its
             // page callbacks scheduled without changing production launch flags.
-            let display = window
+            let display = window && sync ? [] : window
                 ? ["--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding",
                    "--disable-background-timer-throttling"]
                 : ["--headless=new"]
-            return args + display + ["--use-mock-keychain","--no-pings","--disable-background-networking",
+            return args + display + (sync ? [] : ["--disable-popup-blocking"]) + ["--use-mock-keychain","--no-pings","--disable-background-networking",
                            "--disable-sync","--disable-component-update","--disable-default-apps","--disable-extensions",
                            "--disable-gpu","--disable-domain-reliability","--password-store=basic",
-                           "--disable-popup-blocking","--unsafely-treat-insecure-origin-as-secure=http://browser.test",
+                           "--unsafely-treat-insecure-origin-as-secure=http://browser.test",
                            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]
         },nodeSource:NodeSource(list:{fixed},settings:{plan}), lookup: { endpoint in
             endpoint.port == auto ? tokyo : paris
         }, startPage: { dir in
+            if sync { return URL(string:window ? "http://browser.test/sync-modern" : "http://browser.test/sync")! }
             let index = catalog.items.firstIndex { catalog.profile($0.id) == dir }!
             return URL(string: "http://browser.test/start/\(index == count ? 0 : index)")!
         })
@@ -277,6 +593,15 @@ struct ChromeTests {
         guard let key = app.engines.defaultBuild?.key else { throw Notice("engine.default") }
         try app.configure([ids[0]],options:ProfileOptions(engine:key),group:nil)
         do {
+            if sync {
+                try await checkSync(app,ids,visible:window)
+                app.shutdown()
+                for _ in 0..<280 where app.isActive { try await Task.sleep(nanoseconds:100_000_000) }
+                guard !app.isActive else { throw Notice("sync.close") }
+                try await removeFixture(root)
+                print("PASS sync fixture.closed")
+                return
+            }
             for round in 1...2 {
                 var current = round==1 ? ids : Array(ids.prefix(6))
                 if round == 2 {
@@ -454,7 +779,32 @@ struct ChromeTests {
         print("PASS encrypted.profile.migration history")
         print("PASS chrome.live=\(count) cookies storage auth.http auth.socks5 clash.auto clash.manual dedicated=\(count>=6 ? 2:0) reopen=\(min(count,6))")
     }
+    // Keep the AppKit event loop running through the panel click and the
+    // asynchronous close of all three fixture windows.
+    @MainActor
+    private static func runVisibleSync() {
+        let application = NSApplication.shared
+        application.setActivationPolicy(.accessory)
+        DispatchQueue.main.async {
+            Task { @MainActor in
+                await execute()
+                exit(EXIT_SUCCESS)
+            }
+        }
+        application.run()
+        print("FAIL chrome sync.eventloop")
+        exit(EXIT_FAILURE)
+    }
+
+    @MainActor
     static func main() async {
+        if CommandLine.arguments.contains("--sync") && CommandLine.arguments.contains("--window") {
+            runVisibleSync()
+        } else {
+            await execute()
+        }
+    }
+    private static func execute() async {
         do {try await run()} catch let e as Notice {
             print("FAIL chrome",e.message.allSatisfy{$0.isASCII} ? e.message : "setup")
             exit(1)

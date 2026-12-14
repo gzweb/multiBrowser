@@ -1,8 +1,8 @@
 import Foundation
 import Darwin
 
-/// One private DevTools pipe per Chrome process. No listening socket, extension
-/// or script injected into the page. Do not log protocol messages or page URLs.
+/// One private DevTools pipe per Chrome process. No listening socket or extension.
+/// User-initiated window sync runs in an isolated world. Never log protocol data.
 @MainActor
 final class ChromeSettings {
     private let input = Pipe()
@@ -18,7 +18,9 @@ final class ChromeSettings {
     private struct Rejection: Error { let code: Int }
     private var serial = 0
     private var buffer = Data()
-    private var pending = [Int: CheckedContinuation<[String: Any], Error>]()
+    private typealias Command = (String,[String:Any])
+    private typealias Response = Result<[String:Any],Error>
+    private var pending = [Int:(Response) -> Void]()
     private var ready: CheckedContinuation<String, Error>?
     private var startTarget: String?
     private var earlyResults: [String: Result<String, Error>]? = [:]
@@ -27,6 +29,8 @@ final class ChromeSettings {
     private var pageTargets: [String:String] = [:]
     private var inspectionTarget: String?
     private var mainWindow: Int?
+    weak var windowSync: WindowSync?
+    var managedPages: [String:String] { pageTargets.filter { $0.value != inspectionTarget } }
     #if CHROME_TEST
     private var probeStage = "none"
     #endif
@@ -167,18 +171,19 @@ final class ChromeSettings {
     func stop() {
         guard !closed else { return }
         closed = true
+        windowSync?.disconnected(self)
         sessions.removeAll()
         pageTargets.removeAll()
         finishStart(.failure(Self.failure))
-        for request in pending.values { request.resume(throwing: Self.failure) }
+        for request in pending.values { request(.failure(Self.failure)) }
         pending.removeAll()
         let handle = input.fileHandleForWriting
         writer.async { try? handle.close() }
     }
 
     @discardableResult
-    private func send(_ method: String, _ params: [String: Any] = [:],
-                      to session: String? = nil, optionalWindow: Bool = false) async throws -> [String: Any] {
+    func send(_ method: String, _ params: [String: Any] = [:],
+              to session: String? = nil, optionalWindow: Bool = false) async throws -> [String: Any] {
         do { return try await request(method,params,to:session) }
         catch let error as Rejection {
             #if CHROME_TEST
@@ -196,15 +201,38 @@ final class ChromeSettings {
         if !adjustments.contains(note) { adjustments.append(note) }
     }
     private func request(_ method: String,_ params: [String:Any],to session: String?) async throws -> [String:Any] {
+        try await requestBatch([(method,params)],to:session)
+    }
+    /// Write all commands in order before waiting for any reply. Chrome may
+    /// defer replies for a new renderer until it receives its resume command.
+    private func requestBatch(_ commands: [Command],to session: String?) async throws -> [String:Any] {
         guard !closed else { throw Self.failure }
-        serial += 1
-        let id = serial
-        var command: [String: Any] = ["id": id, "method": method, "params": params]
-        command["sessionId"] = session
-        let packet = try JSONSerialization.data(withJSONObject: command) + Data([0])
+        guard let method = commands.first?.0 else { return [:] }
+        var data = Data()
+        let first = serial+1
+        for (name,params) in commands {
+            serial += 1
+            var command: [String: Any] = ["id":serial,"method":name,"params":params]
+            command["sessionId"] = session
+            data.append(try JSONSerialization.data(withJSONObject:command))
+            data.append(0)
+        }
+        let ids = first...serial
+        let packet = data
         let handle = input.fileHandleForWriting
         return try await withCheckedThrowingContinuation { continuation in
-            pending[id] = continuation
+            var remaining = ids.count
+            var failure: Error?
+            for id in ids {
+                pending[id] = { response in
+                    if case .failure(let error) = response, failure == nil { failure = error }
+                    remaining -= 1
+                    if remaining == 0 {
+                        if let failure { continuation.resume(throwing:failure) }
+                        else { continuation.resume(with:response) }
+                    }
+                }
+            }
             writer.async { [weak self] in
                 do { try handle.write(contentsOf: packet) }
                 catch { DispatchQueue.main.async { [weak self] in self?.stop() } }
@@ -214,14 +242,15 @@ final class ChromeSettings {
             let starting = method == "Browser.getVersion" && runtimeVersion == nil
             let timeout: TimeInterval = starting ? 90 : 12
             DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
-                guard let response = self?.pending.removeValue(forKey:id) else { return }
+                let late = ids.compactMap { self?.pending.removeValue(forKey:$0) }
+                guard !late.isEmpty else { return }
                 #if CHROME_TEST
                 print("CHECK timeout \(method)")
                 #endif
                 let message = starting
                     ? "内核在 90 秒内未完成启动。请检查 macOS 的打开提示，再到「内核管理」重新检测。"
                     : "内核响应超时（\(method)），请稍后重试。"
-                response.resume(throwing: Notice(message))
+                for response in late { response(.failure(Notice(message))) }
             }
         }
     }
@@ -238,24 +267,38 @@ final class ChromeSettings {
                     // Same-site tabs can share a renderer, whose ICU locale
                     // is process-wide. It already has this environment's locale.
                     if error["message"] as? String == "Another locale override is already in effect" {
-                        response.resume(returning: [:])
+                        response(.success([:]))
                         continue
                     }
-                    response.resume(throwing: Rejection(code:error["code"] as? Int ?? 0))
+                    response(.failure(Rejection(code:error["code"] as? Int ?? 0)))
                 }
-                else { response.resume(returning: json["result"] as? [String: Any] ?? [:]) }
+                else { response(.success(json["result"] as? [String: Any] ?? [:])) }
                 continue
             }
-            guard let params = json["params"] as? [String: Any],
-                  let session = params["sessionId"] as? String else { continue }
+            guard let params = json["params"] as? [String: Any] else { continue }
+            if let tab = json["sessionId"] as? String, let method = json["method"] as? String {
+                windowSync?.receive(self, tab, method, params)
+            }
+            guard let session = params["sessionId"] as? String else { continue }
             switch json["method"] as? String {
             case "Target.attachedToTarget":
                 let info = params["targetInfo"] as? [String: Any]
                 let target = info?["targetId"] as? String ?? ""
                 sessions.insert(session)
-                if info?["type"] as? String == "page", !target.isEmpty { pageTargets[session] = target }
-                Task { await apply(session, target: target) }
+                let page = info?["type"] as? String == "page" && !target.isEmpty
+                if page { pageTargets[session] = target }
+                let opener = info?["openerId"] as? String
+                let owner = page && info?["subtype"] == nil ? windowSync : nil
+                Task {
+                    // Finish initializing and resuming the new target before
+                    // sync starts issuing any page commands on this session.
+                    let configured = await apply(session, target: target, newSyncPage:owner != nil)
+                    if configured, pageTargets[session] == target, windowSync === owner {
+                        owner?.attached(self,session:session,opener:opener)
+                    }
+                }
             case "Target.detachedFromTarget":
+                windowSync?.disconnected(self, session:session)
                 sessions.remove(session)
                 pageTargets[session] = nil
             default: break
@@ -264,22 +307,22 @@ final class ChromeSettings {
         if buffer.count > 4 * 1024 * 1024 { stop() }
     }
 
-    private func apply(_ session: String, target: String) async {
+    private func apply(_ session: String, target: String, newSyncPage: Bool) async -> Bool {
         let result: Result<String, Error>
         do {
             try await send("Target.setAutoAttach", Self.autoAttach, to: session)
-            try await send("Emulation.setTimezoneOverride", ["timezoneId": region.timeZone], to: session)
-            try await send("Emulation.setLocaleOverride", ["locale": region.language], to: session)
-            try await send("Emulation.setGeolocationOverride", [
-                "latitude": region.latitude, "longitude": region.longitude, "accuracy": 10000
-            ], to: session)
-            try await send("Emulation.setEmulatedMedia", ["features": [
-                ["name": "prefers-color-scheme", "value": fingerprint.scheme.rawValue]
-            ]], to: session)
-            try await send("Runtime.runIfWaitingForDebugger", to: session)
+            let setup: [Command] = [
+                ("Emulation.setTimezoneOverride",["timezoneId":region.timeZone]),
+                ("Emulation.setLocaleOverride",["locale":region.language]),
+                ("Emulation.setGeolocationOverride",["latitude":region.latitude,"longitude":region.longitude,"accuracy":10000]),
+                ("Emulation.setEmulatedMedia",["features":[["name":"prefers-color-scheme","value":fingerprint.scheme.rawValue]]]),
+                ("Runtime.runIfWaitingForDebugger",[:])
+            ]
+            if newSyncPage { _ = try await requestBatch(setup,to:session) }
+            else { for (method,params) in setup { try await send(method,params,to:session) } }
             result = .success(session)
         } catch {
-            guard sessions.contains(session) else { return }
+            guard sessions.contains(session) else { return false }
             result = .failure(error)
             failed?()
             // A closed or incompatible target must never leave a tab paused.
@@ -287,6 +330,8 @@ final class ChromeSettings {
         }
         if startTarget == target { finishStart(result) }
         else { earlyResults?[target] = result }
+        if case .success = result { return true }
+        return false
     }
 }
 
@@ -317,7 +362,7 @@ extension ChromeSettings: WindowEndpoint {
     /// must not consume multiple positions, and internal inspection pages are excluded.
     func windowList() async -> [WindowSnapshot] {
         var windows = [Int:WindowSnapshot]()
-        let targets = Set(pageTargets.values.filter { $0 != inspectionTarget })
+        let targets = Set(managedPages.values)
         for target in targets {
             guard let result = try? await send("Browser.getWindowForTarget",["targetId":target]),
                   let id = result["windowId"] as? Int, let value = snapshot(result,id:id) else { continue }

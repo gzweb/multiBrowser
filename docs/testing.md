@@ -30,12 +30,16 @@ bash build.sh chrome-test
 ./work/chrome-tests --stress
 ./work/chrome-tests --window
 ./work/chrome-tests --window-pair
+./work/chrome-tests --sync
+./work/chrome-tests --sync --window
 ./work/chrome-tests --engines
 ```
 
-- `--stress` 使用本机模拟网站和代理。检查 Cookie、LocalStorage、SessionStorage、IndexedDB、关闭与重开、弹窗、语言与时区、定位、代理中断与恢复，另对每个运行环境执行后台体检。内存达到 12 GiB 时默认并发 10 个，否则为 4 个。可用 `--small` 限制为 4 个。
+- `--stress` 使用本机模拟网站和代理。检查 Cookie、LocalStorage、SessionStorage、IndexedDB、关闭与重开、弹窗、语言与时区、定位、代理中断与恢复，另对每个运行环境执行后台体检。批量冷启动最多同时初始化 3 个环境。内存达到 12 GiB 时默认并发 10 个，否则为 4 个。可用 `--small` 限制为 4 个。
 - `--window` 会短暂打开一个真实窗口，验证窗口切换及两轮浏览流程。测试专用的后台调度参数不会进入正式应用。
 - `--window-pair` 会打开两个临时 Chrome 窗口。请预留桌面空间。测试会检查双窗排列、最小化、聚焦恢复、撤销、悬浮栏和快捷键分派。多显示器布局由核心测试使用模拟屏幕验证。
+- `--sync` 用三个临时 Chrome 和本机模拟页面测试一主两从，覆盖百度经典与新版搜索框、连续中文输入、重绘恢复、回车与按钮提交、控件错位、滚动、敏感字段跳过、重启和同源翻页。搜索结果会打开新标签页并跳转到另一个模拟网站，测试继续检查首次页面设置、切换、嵌套弹窗和逐层返回。加上 `--window` 后使用三个可见窗口，检查遮挡、焦点和悬浮栏停止按钮。测试不会向百度发送搜索词。为检查快速切页的焦点问题，测试会连续三次在原页与结果页之间切换，再检查两个跟随窗口是否都显示结果页、主控窗口是否保持焦点。
+  - 第三个窗口聚焦后挂载透明的备用搜索框，检查文字只进入可见的搜索框。测试还会模拟延迟清空和持续拒绝输入，核对第二、第三个窗口各自的输入状态和恢复结果。
 - `--engines` 在临时目录复制系统 Chrome，核对版本锁定、重新加载和兼容性。请预留足够磁盘空间。测试只给模拟站点授予定位权限，正式版由浏览器询问。
 
 ### 可选联网检查
@@ -64,7 +68,13 @@ bash build.sh bridge
 ```bash
 bash build.sh release
 cd outputs/release
-shasum -a 256 -c MultiBrowser-2.1.0-macOS-universal.zip.sha256
+shasum -a 256 -c MultiBrowser-2.2.0-macOS-universal.zip.sha256
 ```
 
 打包脚本会解压 ZIP，检查应用签名及 arm64、x86_64 两个可执行架构。架构检查无法代替在两类 Mac 上分别实机运行。测试不覆盖真实网站登录、实际第三方代理出口质量或所有 macOS 版本。
+
+## 推送与发布
+
+每次推送都要同步更新 README 和演示视频。先用虚构数据演示当前功能，界面变化后重新截图，再把新片上传为 GitHub 原生附件。附件地址在 README 中单独占一行，高清版保存在 `docs/MultiBrowser.mp4`。
+
+发布时核对 `Info.plist`、版本标签、下载链接和 `docs/releases/` 下的对应说明。推送后用未登录会话检查视频能否播放和拖动进度，并核对 Release 中的 ZIP、SHA-256 和高清影片。

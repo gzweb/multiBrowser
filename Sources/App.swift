@@ -18,6 +18,7 @@ private struct Action: Decodable {
     var windowOptions: WindowOptions?
     var layout: TilePlan?
     var command: WindowCommand?
+    var syncPlan: SyncPlan?
 }
 
 @MainActor
@@ -75,6 +76,15 @@ final class Interface: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDe
                 }
                 switch req.action {
                 case "windowStatus": try reply(controller.windowStatus()); return
+                case "startWindowSync":
+                    guard let plan = req.syncPlan else { throw Notice("请选择主控和跟随窗口。") }
+                    try await controller.startSync(plan)
+                    try reply(controller.windowStatus())
+                    return
+                case "stopWindowSync":
+                    controller.stopSync()
+                    try reply(controller.windowStatus())
+                    return
                 case "saveWindows":
                     guard let value = req.windowOptions else { throw Notice("请检查窗口设置。") }
                     try controller.windows.update(value)
