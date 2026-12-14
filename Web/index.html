@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+<title>MultiBrowser</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+<script defer src="tools.js"></script>
+</head>
+<body>
+<aside>
+  <div class="brand"><span class="brandmark"><i></i><i></i><i></i></span>MultiBrowser</div>
+  <div class="aside-title">工作区</div>
+  <nav id="views"></nav>
+  <div class="aside-title">环境分组</div>
+  <nav id="groups"></nav>
+  <section class="foot">
+    <button class="quiet" id="templates"><i data-ico="grid"></i>环境模板</button>
+    <button class="quiet" id="resources"><i data-ico="test"></i>资源监控</button>
+    <button class="quiet" id="backups"><i data-ico="lock"></i>备份与迁移</button>
+    <button class="quiet" id="guide"><i data-ico="help"></i>使用指南</button>
+    <div class="clash-info">
+      <i data-ico="route"></i><div><strong>Clash Verge</strong><small id="local-port">读取配置中…</small><small id="available"></small></div>
+      <button class="icon" id="refresh" title="重新读取本地代理配置" aria-label="重新读取本地代理配置"><i data-ico="refresh"></i></button>
+    </div>
+  </section>
+</aside>
+<main>
+  <header class="head">
+    <div class="titleline"><h1 id="title">全部环境</h1><span id="total">0</span></div>
+    <button id="audit" title="在本机检查独立进程和数据目录，无需联网"><i data-ico="shield"></i>隔离自检</button>
+    <button id="bulk"><i data-ico="import"></i>批量导入</button>
+    <button class="primary" id="new"><i data-ico="plus"></i>新建环境</button>
+  </header>
+  <div id="warnings" hidden></div>
+  <section id="proxy-alert" role="alert" hidden>
+    <i data-ico="shield"></i><span id="proxy-alert-text"></span>
+    <button class="link" id="proxy-alert-open">查看体检</button>
+  </section>
+  <div class="tools">
+    <label class="search"><i data-ico="search"></i><input id="query" type="search" placeholder="搜索环境、分组或代理" autocomplete="off" aria-label="搜索环境、分组或代理"><kbd>⌘ F</kbd></label>
+    <select id="kind" aria-label="代理类型"><option value="">全部代理</option><option value="clash">Clash Verge</option><option value="http">HTTP</option><option value="socks5">SOCKS5</option></select>
+    <div class="capacity"><div id="meter"></div><span id="used">已运行 0 / 10</span></div>
+  </div>
+  <section id="batch" hidden>
+    <strong id="chosen"></strong><button class="link" id="clear">取消选择</button>
+    <div class="spacer"></div><button id="batch-settings">批量设置</button><button id="backup-chosen">备份选中</button>
+    <button id="stop-many"><i data-ico="stop"></i>关闭选中</button><button class="primary" id="start-many"><i data-ico="play"></i>启动选中</button>
+  </section>
+  <div class="tablebox">
+    <table>
+      <colgroup><col class="selectcol"><col class="numcol"><col><col class="routecol"><col class="statecol"><col class="actionscol"></colgroup>
+      <thead><tr><th><input id="all" type="checkbox" title="选择筛选结果中的所有环境" aria-label="全选"></th><th>序号</th><th>环境名称</th><th>代理配置</th><th>状态 / 指纹</th><th class="operations">操作</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div id="empty" hidden>
+      <div class="illustration" aria-hidden="true">
+        <div class="back-card"></div><div class="front-card"><div class="dots"></div><div class="silhouette"><i data-ico="user"></i></div><div class="lines"></div><div class="blue-plus"><i data-ico="plus"></i></div></div>
+      </div>
+      <h2></h2><p></p><button class="primary" id="empty-action"></button>
+    </div>
+  </div>
+  <footer><span id="summary">共 0 个环境</span><span id="browser"></span></footer>
+</main>
+<dialog id="sheet" aria-labelledby="sheet-title">
+<form id="form" autocomplete="off" novalidate>
+  <header class="modal-head"><h2 id="sheet-title"></h2><button type="button" class="icon cancel" aria-label="关闭"><i data-ico="close"></i></button></header>
+  <div class="modal-content">
+    <div id="import-tabs" class="segments" hidden>
+      <button type="button" id="generate">批量创建</button><button type="button" id="paste">粘贴配置</button>
+    </div>
+    <section id="editor">
+      <div class="fields">
+        <label><span id="name-label">环境名称</span><input id="name" maxlength="60" placeholder="例如  客服 01" autocomplete="off"></label>
+        <label>分组<input id="group" maxlength="36" placeholder="选填，可新建分组" list="group-options" autocomplete="off"><datalist id="group-options"></datalist></label>
+      </div>
+      <div id="amount" hidden><div class="fields">
+        <label>创建数量<input id="count" type="number" min="1" max="500" value="100"></label>
+        <label>起始编号<input id="first" type="number" min="1" max="99999" value="1"></label>
+      </div><p class="hint" id="preview"></p></div>
+      <label class="section-label">代理类型</label>
+      <div class="segments" id="types">
+        <button type="button" data-type="clash">Clash Verge</button>
+        <button type="button" data-type="http">HTTP</button>
+        <button type="button" data-type="socks5">SOCKS5</button>
+      </div>
+      <section id="clash-routes">
+        <div class="routing-title"><strong>出口线路</strong><button type="button" class="link" id="refresh-nodes"><i data-ico="refresh"></i> 刷新节点</button></div>
+        <div class="segments" id="routing">
+          <button type="button" data-choice="default">跟随 Clash 规则</button>
+          <button type="button" data-choice="fixed">指定节点</button>
+          <button type="button" data-choice="distinct" id="assign" hidden>按序分配</button>
+        </div>
+        <div id="node-area" hidden>
+          <label class="search node-search"><i data-ico="search"></i><input type="search" id="node-filter" spellcheck="false" autocomplete="off" placeholder="搜索国家、地区或节点名称" aria-label="搜索节点"></label>
+          <div class="node-info"><span id="node-count"></span><span id="node-mode"></span></div>
+          <div id="node-list" role="group" aria-label="可选节点"></div>
+          <p class="node-summary" id="node-summary"></p>
+          <p id="node-warning" class="hint" hidden></p>
+          <p class="hint">仅绑定所选节点。动态线路的公网 IP 可能变化，不同节点也可能共用出口。</p>
+        </div>
+      </section>
+      <div class="fields endpoint" id="endpoint">
+        <label>主机<input id="host" placeholder="IP 地址或域名" spellcheck="false" autocapitalize="none"></label>
+        <label><span id="port-label">端口</span><input id="port" inputmode="numeric" maxlength="5" placeholder="1 – 65535"></label>
+      </div>
+      <p class="hint" id="route-help"></p>
+      <label class="auth-line" id="auth-line">代理认证<select id="auth"><option value="none">无认证</option><option value="replace">用户名和密码</option><option id="keep" value="keep">使用已保存的认证</option></select></label>
+      <section id="creds" hidden>
+        <div class="fields">
+          <label>代理用户名<input id="username" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+          <label>代理密码<input id="pass" type="password" autocomplete="new-password"></label>
+        </div>
+        <p class="hint">认证信息保存在本机钥匙串。HTTP Basic 和 SOCKS5 密码认证本身不加密，请使用可信网络和代理服务。</p>
+      </section>
+    </section>
+    <section id="pasted" hidden>
+      <p class="hint">每行一个环境，使用英文逗号或制表符分隔，不含表头。空字段保留分隔符，带逗号的值用双引号包裹。</p>
+      <strong class="format">名称,类型,主机,端口,用户名,密码,分组,节点名（选填）</strong>
+      <div class="examples">运营 001,clash,,,,,运营<br>客服 002,http,proxy.example,8080,user,pass,客服<br>客服 003,socks5,proxy.example,1080,user,pass,客服</div>
+      <textarea id="data" rows="6" spellcheck="false" autocorrect="off" autocapitalize="none" autocomplete="off" aria-label="粘贴配置" placeholder="在这里粘贴配置"></textarea>
+      <div class="spread"><span class="hint" id="lines">0 条记录</span><label class="inline"><input type="checkbox" id="show">显示粘贴内容</label></div>
+      <p class="hint">指定 Clash 节点时，在第八列填完整节点名，主机、端口和认证留空。导入后请清理剪贴板。</p>
+    </section>
+    <section id="protection-options" hidden>
+      <div class="settings-line"><strong>环境设置</strong><select id="form-template" aria-label="应用环境模板"></select></div>
+      <div id="editor-options"></div>
+      <label class="inline"><input type="checkbox" id="strict-proxy"> 严格代理保护</label>
+      <p class="hint">所有环境都在代理断连或出口地区明显变化时暂停转发。勾选后，地区查询失败也会阻止启动或暂停转发，不使用缓存。</p>
+    </section>
+    <section id="health-panel" hidden>
+      <div class="health-heading">
+        <strong id="health-name"></strong><span id="health-mode"></span>
+      </div>
+      <div class="segments" id="profile-tabs"><button type="button" id="report-tab">实时体检</button><button type="button" id="record-tab">指纹档案与变更</button></div>
+      <section id="record-view" hidden><dl id="record-fields"></dl><strong>变更记录</strong><div id="record-history"></div></section>
+      <section id="live-view">
+      <div id="health-connection" role="status">
+        <i data-ico="shield"></i>
+        <div><strong id="health-network"></strong><p id="health-message"></p></div>
+      </div>
+      <div class="health-actions">
+        <span id="health-verdict"></span>
+        <button type="button" id="inspect-location">核验定位</button>
+        <button type="button" class="primary" id="inspect-now">重新体检</button>
+      </div>
+      <p id="health-error" role="alert" hidden></p>
+      <div id="health-results" hidden>
+        <table aria-label="指纹实际参数核验">
+          <thead><tr><th>检查项</th><th>预期</th><th>实测或配置</th><th>结果</th></tr></thead>
+          <tbody id="health-list"></tbody>
+        </table>
+      </div>
+      <p class="hint" id="health-hint"></p>
+      </section>
+    </section>
+    <section id="fingerprint-panel" hidden>
+      <div class="fp-heading"><i data-ico="globe"></i><strong>环境指纹</strong><span id="fp-state"></span></div>
+      <dl id="fp-values"></dl>
+      <p class="hint" id="fp-note"></p>
+    </section>
+    <section id="confirm" hidden>
+      <p>将移除环境 <b id="victim"></b> 和对应的代理凭据，浏览器数据目录会移到废纸篓。独立下载文件夹将保留。</p>
+    </section>
+    <section id="audit-panel" hidden>
+      <div id="audit-lead"></div>
+      <p class="hint" id="audit-counts"></p>
+      <div id="audit-list" aria-live="polite"></div>
+      <p class="hint">仅在本机检查目录、启动参数和进程锁。启动参数已设置为关闭 Chrome 同步。系统剪贴板、手动选择的文件和设备特征仍可能共享。此检查无法判断网站是否会关联账号。</p>
+    </section>
+    <section id="manual" hidden>
+      <h3>档案、权限与批量配置</h3>
+      <p>点击「查看指纹 → 指纹档案与变更」可查看历史。编辑环境可阻止定位、相机、麦克风或通知。未勾选时由 Chrome 和网站原有权限决定。地区模板只改变网页地区，代理保护始终核对真实出口。</p>
+      <p>在「环境模板」保存常用设置，创建、导入或批量设置时套用。模板不包含代理、认证或登录数据。批量设置只修改已关闭的环境。资源监控按各个环境的进程树统计。</p>
+      <h3>备份与迁移</h3>
+      <p>请先关闭需要备份的环境。导出后，在另一台 Mac 的「备份与迁移」中选择恢复，输入原备份口令。恢复会创建副本。代理密码留在原设备钥匙串，需重新输入。网站登录状态可能需要重新验证。</p>
+      <h3>独立打开与本机自检</h3>
+      <p>每个环境有独立的 Chrome 进程、浏览器数据、磁盘缓存及默认下载目录。点名称旁的文件夹图标查看本环境下载。管理器会关闭 Chrome 同步。不要手动共用下载路径、导入同一份登录数据或把环境目录链接到其他位置。</p>
+      <h3>创建环境</h3>
+      <p>为每个网站账号建立一个环境，在打开的 Chrome 窗口里自行登录。用「批量导入」可按编号生成 100 个环境，或粘贴各自的代理配置。</p>
+      <h3>指纹体检与代理保护</h3>
+      <p>启动后点「状态 / 指纹」列的「查看指纹」对照实测值。「重新体检」会短暂打开本机核验页，检查请求语言等参数。「核验定位」需要在 Chrome 中允许本机核验页访问位置。拒绝时会标为未核验。WebRTC 仅检查启动参数。</p>
+      <p>启动前及运行期间，每分钟检测代理连通性，每五分钟核对出口地区。查询通过所选代理访问 ipwho.is，失败时使用 ipapi.co。普通模式在隧道可用时可沿用地区缓存。严格模式要求地区查询成功。</p>
+      <p>代理检测失败、国家或时区变化、位置偏移超过 100 公里时会暂停代理转发。恢复原线路后点击「复检并恢复」。若计划更换地区，请保存工作并重启环境。保护仅覆盖经管理器转发的连接。</p>
+      <h3>为各环境指定节点</h3>
+      <p>点列表的「选节点」，搜索线路，选中后保存。启动前会验证该节点专属的本机端口，未就绪时不会改走默认规则。「按序分配」会避开已有环境用过的节点，同一条动态线路的公网 IP 也可能变化。</p>
+      <h3>连接 Clash Verge</h3>
+      <p>先启动 Clash Verge。「跟随 Clash 规则」会在启动时读取本机混合端口，也可手填 HTTP 或混合端口。共用端口时，出口由 Clash 规则决定。更改端口后请重启相关环境。仅支持 SOCKS 的端口请选 SOCKS5。</p>
+      <h3>验证代理</h3>
+      <p>点击列表的检测按钮会通过该代理尝试连到 example.com 的 443 端口，不读取网页。检测成功只代表隧道能建立。代理失效时应用不会为普通网页请求添加直连备用线路。</p>
+      <h3>切换与关闭</h3>
+      <p>最多同时启动 10 个环境。点「前往」切换窗口，用列表的「关闭」完整退出该环境。关闭 Chrome 最后一个窗口时，进程可能仍在后台。</p>
+      <h3>隔离范围</h3>
+      <p>环境使用同一台 Mac，系统剪贴板、手动选择的文件、系统凭据和设备特征可能共享。隔离自检无法判断网站是否会关联账号。</p>
+    </section>
+    <div class="error" id="form-error" role="alert" hidden></div>
+  </div>
+  <footer class="modal-foot"><button type="button" class="cancel" id="cancel">取消</button><button class="primary" type="submit" id="submit">保存环境</button></footer>
+</form>
+</dialog>
+<dialog id="utility" aria-labelledby="utility-title">
+  <div class="utility-wrap">
+    <header class="modal-head"><h2 id="utility-title"></h2><button id="utility-x" class="icon" aria-label="关闭"><i data-ico="close"></i></button></header>
+    <div class="modal-content">
+      <section id="setup-tool" hidden>
+        <div class="settings-line"><strong id="setup-label"></strong><select id="tool-template" aria-label="选择环境模板"></select></div>
+        <label id="template-name-label" class="tool-field">模板名称<input id="template-name" maxlength="40" placeholder="例如  测试环境"></label>
+        <p id="setup-help" class="hint"></p>
+        <div id="setup-options"></div>
+        <div class="fields config-fields">
+          <label>代理保护<select id="tool-strict"></select></label>
+          <label id="batch-group-label">分组<input id="batch-group" maxlength="36" placeholder="留空保持原分组"></label>
+        </div>
+        <p class="hint" id="batch-note" hidden></p>
+      </section>
+      <section id="resource-tool" hidden>
+        <div class="settings-line"><span id="usage-summary"></span><button id="usage-refresh"><i data-ico="refresh"></i>刷新</button></div>
+        <div class="settings-line"><span id="usage-time" class="hint"></span><select id="usage-sort" aria-label="资源排序"><option value="cpu">按 CPU 排序</option><option value="memory">按内存排序</option><option value="disk">按磁盘排序</option></select></div>
+        <div class="usage-box"><table><thead><tr><th>环境</th><th>进程</th><th>CPU</th><th>内存</th><th>磁盘</th></tr></thead><tbody id="usage-list"></tbody></table></div>
+        <p class="hint">面板打开时每 5 秒刷新进程树，CPU 可超过 100%。内存为各进程常驻内存之和，可能含共享页。磁盘每分钟更新一次，不含独立下载目录。无法获取时显示「—」。</p>
+      </section>
+      <section id="backup-tool" hidden>
+        <div class="backup-block">
+          <strong>加密导出</strong><p class="hint" id="export-scope"></p>
+          <div class="settings-line"><select id="export-choice" aria-label="备份范围"></select><button class="primary" id="export-backup">选择目录并备份</button></div>
+          <p class="hint">包含指纹档案、环境设置和 Chrome 主要资料。跳过下载、缓存和代理密码。请妥善保管备份文件和口令。</p>
+        </div>
+        <div class="backup-block">
+          <div class="settings-line"><strong>恢复或迁移</strong><button id="restore-backup">选择 .mbak 文件</button></div>
+          <p class="hint">只恢复可信来源。恢复为独立副本，保留原环境。换机后部分登录状态可能失效，代理认证需要重新设置。</p>
+        </div>
+        <div class="backup-block">
+          <div class="settings-line"><strong>本机自动备份</strong><button id="reveal-backups" class="link">打开备份目录</button></div>
+          <div class="settings-line"><select id="backup-frequency" aria-label="自动备份周期"><option value="0">关闭</option><option value="1">每天</option><option value="7">每周</option></select><button id="save-schedule">保存计划</button></div>
+          <p id="schedule-state"></p>
+          <p class="hint">管理器运行时执行，错过后下次打开补做，使用中的环境等关闭后再备份。启用后口令存入本机钥匙串。旧文件保留，请定期检查空间。</p>
+        </div>
+      </section>
+      <p hidden id="utility-message" role="status"></p>
+    </div>
+    <footer class="modal-foot"><button id="remove-template" hidden>删除模板</button><div class="spacer"></div><button id="utility-close">关闭</button><button id="utility-save" class="primary" hidden>保存</button></footer>
+  </div>
+</dialog>
+<div role="status" id="toast" hidden></div>
+</body>
+</html>

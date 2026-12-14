@@ -1,0 +1,11 @@
+/work/
+/outputs/
+.DS_Store
+*.xcuserstate
+*.xcworkspace
+*.local
+.env*
+*.csv
+*.tsv
+*.log
+

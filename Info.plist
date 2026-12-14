@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>CFBundleExecutable</key><string>MultiBrowser</string>
+<key>CFBundleIdentifier</key><string>local.multibrowser.manager</string>
+<key>CFBundleName</key><string>MultiBrowser</string>
+<key>CFBundleDisplayName</key><string>MultiBrowser</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1.8.0</string>
+<key>CFBundleVersion</key><string>10</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSHumanReadableCopyright</key><string>MultiBrowser · 本机环境管理</string>
+<key>NSLocalNetworkUsageDescription</key><string>只用于连接你指定的本地网络代理。</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+</dict></plist>
